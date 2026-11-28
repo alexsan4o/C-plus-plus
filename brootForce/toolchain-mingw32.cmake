@@ -53,8 +53,37 @@ endif()
 # --- Флаги ------------------------------------------------------------------
 # Статический рантайм: рядом с exe не нужны libgcc_s_dw2-1.dll / libstdc++-6.dll /
 # libwinpthread-1.dll (на чистой Server 2003 их нет).
-set(CMAKE_EXE_LINKER_FLAGS_INIT
-        "-static -static-libgcc -static-libstdc++ -Wl,--major-subsystem-version,5,--minor-subsystem-version,2")
+set(_bf_link_flags "-static -static-libgcc -static-libstdc++")
+
+# Проверяем, что линкер знает --major-subsystem-version (в старых binutils его нет).
+# Без проверки на такой системе сборка падала бы с «unrecognized option» вместо
+# внятного сообщения. Заодно убеждаемся, что exe вообще линкуется этими флагами.
+if(NOT DEFINED BROOTFORCE_NO_SUBSYSTEM_FLAG)
+    set(BROOTFORCE_NO_SUBSYSTEM_FLAG OFF CACHE INTERNAL "линкер не знает --major-subsystem-version")
+endif()
+
+if(CMAKE_CXX_COMPILER AND NOT BROOTFORCE_NO_SUBSYSTEM_FLAG)
+    set(_bf_probe_dir "${CMAKE_BINARY_DIR}/cmake-probe-subsystem")
+    file(WRITE "${_bf_probe_dir}/probe.cpp" "int main() { return 0; }\n")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" "${_bf_probe_dir}/probe.cpp" -o "${_bf_probe_dir}/probe.exe"
+                ${_bf_link_flags}
+                -Wl,--major-subsystem-version,5,--minor-subsystem-version,2
+        RESULT_VARIABLE _bf_probe_result
+        OUTPUT_QUIET ERROR_QUIET)
+    if(NOT _bf_probe_result EQUAL 0)
+        set(BROOTFORCE_NO_SUBSYSTEM_FLAG ON CACHE INTERNAL "линкер не знает --major-subsystem-version")
+        message(WARNING
+                "brootForce: линкер не принимает -Wl,--major-subsystem-version — "
+                "версия подсистемы останется по умолчанию. Проверка после сборки "
+                "сообщит, если exe окажется рассчитан на Windows новее 5.2.")
+    else()
+        set(_bf_link_flags "${_bf_link_flags} -Wl,--major-subsystem-version,5,--minor-subsystem-version,2")
+    endif()
+    file(REMOVE_RECURSE "${_bf_probe_dir}")
+endif()
+
+set(CMAKE_EXE_LINKER_FLAGS_INIT "${_bf_link_flags}")
 
 # Версия Windows задаётся и здесь (дублирует target_compile_definitions в CMakeLists.txt):
 # часть проверок CMake идёт мимо target_*. -march не форсируем: i686-w64-mingw32-* и так

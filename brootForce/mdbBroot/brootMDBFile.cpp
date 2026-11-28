@@ -33,6 +33,8 @@
 #include <ostream>
 #include <sstream>
 
+#include "console.h"
+
 namespace bf::jet {
 namespace {
 
@@ -326,20 +328,17 @@ bool GetJetDatabasePassword(const std::string &filePath,
         return false;
     }
 
-    std::ifstream file(filePath, std::ios::binary);
-    if (!file) {
-        error = "Не удалось открыть файл: " + filePath +
-                " (проверьте путь и права на чтение)";
+    // Файл открывается через bf::readFileHead: путь в UTF-8 переводится в UTF-16 и
+    // открывается через _wfopen, поэтому кириллица в пути не зависит от ANSI-кодовой
+    // страницы Windows. std::ifstream с UTF-8 путём на русской системе не открывался.
+    std::vector<std::uint8_t> header;
+    std::string readError;
+    if (!bf::readFileHead(filePath, kHeaderBytes, header, readError)) {
+        error = "Не удалось открыть файл: " + filePath + " (" + readError + ")";
         return false;
     }
 
-    std::vector<std::uint8_t> header(kHeaderBytes, 0);
-    file.read(reinterpret_cast<char *>(header.data()),
-              static_cast<std::streamsize>(header.size()));
-
-    const auto read = static_cast<std::size_t>(file.gcount());
-    file.close();
-
+    const auto read = header.size();
     if (read < kHeaderBytes) {
         std::ostringstream msg;
         msg << "Файл короче заголовка MDB: прочитано " << read
@@ -367,9 +366,10 @@ bool GetJet4DatabasePassword(const std::string &filePath,
         return false;
     }
 
-    for (const char ch : info.password) {
-        password.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
-    }
+    // info.password — уже UTF-8, поэтому переводим честно: раньше каждый байт
+    // разворачивался в wchar_t, и кириллический пароль (два байта на букву) превращался
+    // в мусор при передаче в Unicode-функции.
+    password = bf::toUtf16(info.password);
     return true;
 }
 

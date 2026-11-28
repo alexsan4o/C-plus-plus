@@ -28,9 +28,9 @@
 #endif
 #include <windows.h>
 
-namespace bf::doc {
+#include "console.h"
 
-std::wstring toWide(const std::string &text);
+namespace bf::doc {
 
 namespace {
 
@@ -85,7 +85,7 @@ HWND findPasswordEdit(HWND passwordDialog) {
 }
 
 void submitPassword(HWND passwordDialog, const std::string &password) {
-    const std::wstring widePassword = toWide(password);
+    const std::wstring widePassword = toUtf16(password);
 
     if (HWND hEdit = findPasswordEdit(passwordDialog)) {
         SendMessageW(hEdit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(widePassword.c_str()));
@@ -102,54 +102,6 @@ void submitPassword(HWND passwordDialog, const std::string &password) {
 }
 
 } // namespace
-
-std::wstring toWide(const std::string &text) {
-    // Пароли в этом проекте — ASCII/UTF-8; для UTF-8 выполняем полноценное преобразование.
-    std::wstring out;
-    out.reserve(text.size());
-
-    for (std::size_t i = 0; i < text.size();) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        std::uint32_t cp = 0;
-        std::size_t extra = 0;
-
-        if (c < 0x80) {
-            cp = c;
-        } else if ((c & 0xE0) == 0xC0) {
-            cp = c & 0x1Fu;
-            extra = 1;
-        } else if ((c & 0xF0) == 0xE0) {
-            cp = c & 0x0Fu;
-            extra = 2;
-        } else if ((c & 0xF8) == 0xF0) {
-            cp = c & 0x07u;
-            extra = 3;
-        } else {
-            cp = 0xFFFD;
-        }
-
-        if (i + extra >= text.size()) {
-            cp = 0xFFFD;
-            extra = 0;
-        } else {
-            for (std::size_t k = 1; k <= extra; ++k) {
-                cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3Fu);
-            }
-        }
-
-        if (cp < 0x10000) {
-            out.push_back(static_cast<wchar_t>(cp));
-        } else {
-            cp -= 0x10000;
-            out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-            out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
-        }
-
-        i += extra + 1;
-    }
-
-    return out;
-}
 
 void TypeTextToWindow(HWND hWnd, const std::wstring &text) {
     SetForegroundWindow(hWnd);
@@ -231,15 +183,6 @@ const char *describe(TryResult result) {
 #else // ---------------------------------------------------------------- не-Windows
 
 namespace bf::doc {
-
-std::wstring toWide(const std::string &text) {
-    std::wstring out;
-    out.reserve(text.size());
-    for (const char ch : text) {
-        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
-    }
-    return out;
-}
 
 void TypeTextToWindow(HWND, const std::wstring &) {}
 

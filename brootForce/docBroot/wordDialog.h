@@ -28,9 +28,6 @@ enum class TryResult {
     Timeout     // Word не отреагировал за отведённое время
 };
 
-// Переводит строку в UTF-16LE: символы Word ждёт именно в этой кодировке.
-std::wstring toWide(const std::string &text);
-
 // Отправляет текст в окно (фолбэк, если поле ввода не найдено).
 void TypeTextToWindow(HWND hWnd, const std::wstring &text);
 
