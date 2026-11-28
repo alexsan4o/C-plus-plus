@@ -76,10 +76,43 @@ if(BROOTFORCE_HAVE_WINDOWS)
                 WINVER=${BROOTFORCE_WINVER}
         )
 
-        # Статическая CRT: рядом с exe не нужны libstdc++/libgcc/winpthread,
-        # иначе на чистой виртуальной машине программа не запускается.
-        if(MINGW)
-            target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+        # --- Статическая линковка рантайма MinGW -------------------------------
+        # Без неё exe требует libgcc_s_dw2-1.dll (32-битный MinGW), libstdc++-6.dll
+        # и libwinpthread-1.dll, которых на чистой Windows/Server 2003 нет, и программа
+        # падает с «Не удалось запустить приложение... libgcc_s_dw2-1.dll не найден».
+        #
+        # Проверяем не переменную MINGW (при кросс-компиляции с Linux она не выставляется),
+        # а компилятор: имя i686-w64-mingw32-g++ или каталог .../mingw32/...
+        set(BROOTFORCE_IS_MINGW FALSE)
+        if(MINGW OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            if(CMAKE_CXX_COMPILER MATCHES "mingw" OR MINGW)
+                set(BROOTFORCE_IS_MINGW TRUE)
+            endif()
+        endif()
+
+        if(BROOTFORCE_IS_MINGW)
+            message(STATUS "${target}: MinGW — линкую рантайм статически")
+            target_link_options(${target} PRIVATE
+                    -static
+                    -static-libgcc
+                    -static-libstdc++)
+
+            # Если установленный MinGW собран без статического libgcc,
+            # CMake сам найдёт нужную DLL и положит её рядом с exe.
+            if(NOT BROOTFORCE_STATIC_RUNTIME_OK)
+                if(EXISTS "${CMAKE_CXX_COMPILER}")
+                    get_filename_component(_mingw_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+                    foreach(_dll libgcc_s_dw2-1.dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
+                        if(EXISTS "${_mingw_bin_dir}/${_dll}")
+                            add_custom_command(TARGET ${target} POST_BUILD
+                                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                                    "${_mingw_bin_dir}/${_dll}"
+                                    "$<TARGET_FILE_DIR:${target}>/${_dll}")
+                            message(STATUS "${target}: копирую ${_dll} рядом с exe (страховка)")
+                        endif()
+                    endforeach()
+                endif()
+            endif()
         elseif(MSVC)
             set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
         endif()

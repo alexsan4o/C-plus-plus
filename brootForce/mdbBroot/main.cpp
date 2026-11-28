@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     bf::initConsole();
 
     bf::printlnUtf8("mdbBroot — восстановление пароля базы Microsoft Access (.mdb)");
+    bf::printlnUtf8("сборка: " + bf::buildStamp());
     bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
     bf::printlnUtf8("");
 

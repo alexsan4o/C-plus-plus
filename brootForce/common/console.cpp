@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -50,17 +51,36 @@ std::filesystem::path dataFileNearExe(const std::string &fileName) {
 std::filesystem::path findDataFile(const std::string &fileName) {
     std::error_code ec;
 
-    const std::filesystem::path nearExe = dataFileNearExe(fileName);
-    if (std::filesystem::exists(nearExe, ec)) {
-        return nearExe;
+    // Кандидаты: рядом с exe, в текущем каталоге и на уровень выше каждого из них.
+    // Второй уровень нужен, когда exe лежит в cmake-build-debug, а словарь — в корне
+    // проекта: тогда он находится даже если POST_BUILD-копирование не выполнялось.
+    std::vector<std::filesystem::path> bases;
+    const std::filesystem::path exeDir = executableDir();
+    if (!exeDir.empty()) {
+        bases.push_back(exeDir);
+        bases.push_back(exeDir.parent_path());
+    }
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    if (!ec) {
+        bases.push_back(cwd);
+        bases.push_back(cwd.parent_path());
     }
 
-    const std::filesystem::path inCwd = std::filesystem::current_path(ec) / fileName;
-    if (!ec && std::filesystem::exists(inCwd, ec)) {
-        return inCwd;
+    for (const std::filesystem::path &base : bases) {
+        if (base.empty()) {
+            continue;
+        }
+        const std::filesystem::path candidate = base / fileName;
+        if (std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
     }
 
     return {};
+}
+
+std::string buildStamp() {
+    return std::string(__DATE__) + " " + __TIME__;
 }
 
 void printUtf8(const std::string &text) {

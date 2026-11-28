@@ -213,6 +213,7 @@ int main(int argc, char **argv) {
     bf::initConsole();
 
     bf::printlnUtf8("docBroot — подбор пароля к документу Word (.doc)");
+    bf::printlnUtf8("сборка: " + bf::buildStamp());
     bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
     bf::printlnUtf8("");
 
