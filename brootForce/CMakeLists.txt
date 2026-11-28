@@ -1,59 +1,61 @@
 cmake_minimum_required(VERSION 3.16)
-# Признак Windows-сборки определяем ДО project(): toolchain-файл задаёт
-# CMAKE_SYSTEM_NAME раньше, а MINGW на Linux-хосте не выставляется вообще.
+# ---------------------------------------------------------------------------
+# Проект собирается ТОЛЬКО как Windows .exe (запуск планируется на Server 2003).
+# Компилировать можно на Linux, но компилятором MinGW и только 32-битным:
+#   1) cmake --preset windows32
+#   2) cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
+# Нативная Linux-сборка запрещена намеренно: иначе легко получить ELF-файл без
+# расширения, который на Windows не запускается.
+# ---------------------------------------------------------------------------
 #
-# check_cxx_source_compiles здесь использовать нельзя: при кросс-компиляции он компилирует
-# и линкует программу под Windows, запустить её на Linux невозможно — проверка всегда
-# падает, и docBroot молча пропускается.
+project(brootForce LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Проверка платформы — ПОСЛЕ project(): только там toolchain-файл уже применился
+# и CMAKE_SYSTEM_NAME/CMAKE_EXECUTABLE_SUFFIX имеют настоящие значения.
+# (Если проверять до project(), preset с toolchain-файлом ложно «падал».)
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows" OR MINGW OR WIN32)
     set(BROOTFORCE_HAVE_WINDOWS TRUE)
 else()
     set(BROOTFORCE_HAVE_WINDOWS FALSE)
 endif()
 
-# Если toolchain-файл не передан, но MinGW32 установлен, можно собрать .exe и без него:
-#   cmake -S . -B build32 -DBROOTFORCE_TRY_MINGW32=ON
-# В CLion проще сразу указать -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake.
-option(BROOTFORCE_TRY_MINGW32 "Подобрать i686-w64-mingw32-g++ из PATH для сборки .exe" OFF)
+# Опция -DBROOTFORCE_ALLOW_LINUX_BUILD=ON оставляет возможность собрать Linux-бинарник
+# (нужно только для самопроверок на хосте, .exe при этом не получится).
+option(BROOTFORCE_ALLOW_LINUX_BUILD "Разрешить нативную Linux-сборку (без .exe)" OFF)
 
-if(NOT BROOTFORCE_HAVE_WINDOWS AND BROOTFORCE_TRY_MINGW32)
-    find_program(BROOTFORCE_MINGW32_CXX NAMES i686-w64-mingw32-g++)
-    find_program(BROOTFORCE_MINGW32_C NAMES i686-w64-mingw32-gcc)
-    if(BROOTFORCE_MINGW32_CXX AND BROOTFORCE_MINGW32_C)
-        set(CMAKE_SYSTEM_NAME Windows)
-        set(CMAKE_CXX_COMPILER "${BROOTFORCE_MINGW32_CXX}")
-        set(CMAKE_C_COMPILER "${BROOTFORCE_MINGW32_C}")
-        set(BROOTFORCE_HAVE_WINDOWS TRUE)
-        message(STATUS "brootForce: найден MinGW32: ${BROOTFORCE_MINGW32_CXX}")
-    else()
-        message(WARNING "brootForce: i686-w64-mingw32-g++ не найден в PATH — .exe собрать не получится")
-    endif()
+if(NOT BROOTFORCE_HAVE_WINDOWS AND NOT BROOTFORCE_ALLOW_LINUX_BUILD)
+    message(FATAL_ERROR
+            "brootForce собирается только как Windows .exe, текущая цель сборки — "
+            "'${CMAKE_SYSTEM_NAME}' (${CMAKE_CXX_COMPILER}).\n"
+            "\n"
+            "Сборка под Windows Server 2003 (32-bit):\n"
+            "  sudo apt install g++-mingw-w64-i686      # если тулчейна нет\n"
+            "  cmake --preset windows32\n"
+            "  cmake --build --preset windows32\n"
+            "  -> build32/docBroot.exe, build32/mdbBroot.exe\n"
+            "\n"
+            "Вручную то же самое:\n"
+            "  cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
+            "\n"
+            "В CLion: Settings -> Build, Execution, Deployment -> CMake -> CMake options:\n"
+            "  -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
+            "(обязательно удалите каталог сборки: платформа кэшируется в CMakeCache.txt).\n"
+            "\n"
+            "Собрать Linux-бинарник (без .exe) можно явно: -DBROOTFORCE_ALLOW_LINUX_BUILD=ON")
 endif()
 
-project(brootForce LANGUAGES CXX)
+if(NOT BROOTFORCE_HAVE_WINDOWS)
+    message(WARNING "brootForce: BROOTFORCE_ALLOW_LINUX_BUILD=ON — получится Linux-бинарник, не .exe")
+endif()
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # --- Диагностика платформы ---------------------------------------------------
-# Расширение .exe добавляет только Windows-платформа CMake. Если собрать проект
-# обычным Linux-компилятором, получится ELF-файл БЕЗ расширения (и он не запустится
-# на Windows). Чтобы это было видно сразу, печатаем ключевые параметры.
 message(STATUS "brootForce: цель сборки = '${CMAKE_SYSTEM_NAME}'")
 message(STATUS "brootForce: компилятор  = ${CMAKE_CXX_COMPILER}")
 message(STATUS "brootForce: расширение  = '${CMAKE_EXECUTABLE_SUFFIX}'")
-
-if(NOT BROOTFORCE_HAVE_WINDOWS)
-    message(WARNING
-            "brootForce: цель сборки — не Windows, поэтому docBroot/mdbBroot получатся "
-            "Linux-бинарниками без расширения .exe.\n"
-            "Для Windows-сборки нужен toolchain-файл:\n"
-            "  cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
-            "В CLion: Settings -> Build, Execution, Deployment -> CMake -> CMake options:\n"
-            "  -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
-            "Если toolchain указан, а сообщение осталось — удалите каталог сборки: "
-            "платформа и компилятор кэшируются в CMakeCache.txt.")
-endif()
 
 # ---------------------------------------------------------------------------
 # mdbBroot — восстановление пароля базы Access (.mdb, Jet 3/Jet 4).
@@ -158,6 +160,18 @@ if(BROOTFORCE_HAVE_WINDOWS)
     endforeach()
 
     message(STATUS "brootForce: собираю .exe под Windows >= 5.2 (Server 2003 / XP x64)")
+
+    # --- Жёсткая проверка результата -----------------------------------------
+    # 1) расширение .exe; 2) файл — настоящий PE (MZ), а не ELF; 3) 32-битный,
+    # потому что 64-битный exe на Server 2003 x86 не запустится.
+    foreach(target docBroot mdbBroot)
+        add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND}
+                -DTARGET_FILE=$<TARGET_FILE:${target}>
+                -DTARGET_NAME=${target}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_exe.cmake"
+                COMMENT "Проверяю, что ${target} — 32-битный Windows PE")
+    endforeach()
 
     # Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.
     add_custom_command(TARGET docBroot POST_BUILD
