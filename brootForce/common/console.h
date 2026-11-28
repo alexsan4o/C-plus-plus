@@ -76,6 +76,10 @@ std::string fromUtf16(const std::wstring &wide);
 // на русской Windows.
 std::string healUtf8(const std::string &text);
 
+// Через что реально идёт вывод: «WriteConsoleW (Unicode)» или «stdout …».
+// Показывается в docBroot --encoding, чтобы отличить проблему программы от шрифта консоли.
+std::string consoleOutputMode();
+
 // Дата/время сборки — чтобы было видно, запущен свежий exe или старый.
 std::string buildStamp();
 

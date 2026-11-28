@@ -24,6 +24,13 @@
 #include "console.h"
 #include "wordDialog.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> // GetConsoleOutputCP — для диагностики в --encoding
+#endif
+
 namespace {
 
 constexpr const char *kDictionaryFile = "basic_weak_passwords.txt";
@@ -213,6 +220,11 @@ int runSelfTestMode() {
 // шрифта консоли» (байты верные, а буквы рисуются неверно).
 int runEncodingCheck() {
     bf::printlnUtf8("Проверка русского текста в консоли:");
+    bf::printlnUtf8("  вывод: " + bf::consoleOutputMode());
+#ifdef _WIN32
+    bf::printlnUtf8("  кодовая страница вывода Windows: " +
+                    std::to_string(GetConsoleOutputCP()));
+#endif
     bf::printlnUtf8("  АБВГДЕЁЖЗИЙ абвгдеёжзий");
     bf::printlnUtf8("  Пароль найден: пароль123");
     bf::printlnUtf8("  Съешь же ещё этих мягких французских булок, да выпей чаю.");

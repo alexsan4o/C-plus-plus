@@ -50,6 +50,11 @@ bool pathExists(const std::string &path) {
     return attributes != INVALID_FILE_ATTRIBUTES;
 }
 
+// Признак того, что последний вывод действительно ушёл через WriteConsoleW.
+// Нужен для диагностики (--encoding): если в консоли «кракозябры», а вывод был
+// минуя WriteConsoleW, виноват перенаправленный stdout, а не программа.
+bool g_usedWriteConsoleW = false;
+
 // Вывод в консоль настоящими Unicode-символами. WriteConsoleW не зависит от текущей
 // кодовой страницы: на Server 2003 кодовой страницы 65001 (UTF-8) нет вообще, поэтому
 // прежний способ «SetConsoleOutputCP(65001) + UTF-8 байты» и давал «╨▓╨╛╤Б╤Б…».
@@ -60,6 +65,7 @@ void writeConsole(const std::string &text) {
                          GetConsoleMode(hOut, &mode) != 0;
 
     if (console) {
+        g_usedWriteConsoleW = true;
         const std::wstring wide = toUtf16(text);
         const wchar_t *chunk = wide.c_str();
         std::size_t remaining = wide.size();
@@ -565,6 +571,15 @@ std::vector<std::string> commandLineArgs(int argc, char **argv) {
         result.push_back(argv[i] != nullptr ? std::string(argv[i]) : std::string());
     }
     return result;
+}
+
+std::string consoleOutputMode() {
+#ifdef _WIN32
+    return g_usedWriteConsoleW ? "WriteConsoleW (Unicode)"
+                               : "stdout (вывод перенаправлен, UTF-8 байтами)";
+#else
+    return "stdout (Linux-сборка, UTF-8)";
+#endif
 }
 
 std::string buildStamp() {
