@@ -19,31 +19,35 @@ cmake --build build --config Release
 Подбор по хэшу из `.doc` работает и на Linux — `docBroot` собирается там же, окно Word
 просто недоступно (функции возвращают «диалог не найден»).
 
-### Сборка .exe под Windows Server 2003
+### Сборка .exe под Windows Server 2003 (жёсткий режим)
 
-Расширение `.exe` появляется только при Windows-цели сборки — её задаёт toolchain-файл.
-Без него CMake собирает Linux-бинарник без расширения (при конфигурации это видно по
-строкам `цель сборки = 'Linux'` и предупреждению).
+Проект собирается **только как Windows `.exe`**. Нативная Linux-сборка запрещена
+(`FATAL_ERROR` при конфигурации) — чтобы случайно не получить ELF без расширения.
+Из Linux собираем кросс-компилятором MinGW **только 32-битным** (`i686-w64-mingw32-*`),
+потому что 64-битный exe на Server 2003 x86 не запустится.
 
-Важно для Server 2003 (NT 5.2): MinGW-w64 по умолчанию целится в Windows Vista и новее,
-поэтому **нужен toolchain-файл** — он задаёт `_WIN32_WINNT=0x0502` и 32-битную цель (i686).
-Просто переключить компилятор в CLion недостаточно: платформа и компилятор кэшируются
-в `CMakeCache.txt`, поэтому каталог сборки надо удалить и создать заново.
+Одной командой:
 
 ```bash
-rm -rf build32
-cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
+cmake --preset windows32          # конфигурация в build32/
+cmake --build --preset windows32  # результат: build32/docBroot.exe, build32/mdbBroot.exe
+```
+
+То же самое вручную:
+
+```bash
+cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build32
-# результат: build32/docBroot.exe и build32/mdbBroot.exe
 ```
 
-Проверка результата:
+Если MinGW32 не установлен, CMake остановится с подсказкой:
 
-```bash
-file build32/docBroot.exe     # должно быть: PE32 executable (console) Intel 80386, for MS Windows
+```
+Не найден 32-битный MinGW (i686-w64-mingw32-g++).
+  Debian/Ubuntu: sudo apt install g++-mingw-w64-i686
 ```
 
-Если `i686-w64-mingw32-g++` лежит не в `/usr/bin`, укажите пути явно:
+Компиляторы можно указать явно, если они не в `PATH`:
 
 ```bash
 cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake \
@@ -51,19 +55,43 @@ cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake \
       -DCMAKE_CXX_COMPILER=/path/to/i686-w64-mingw32-g++
 ```
 
-Либо попросите CMake найти компилятор самому (только если он есть в `PATH`):
-
-```bash
-cmake -S . -B build32 -DBROOTFORCE_TRY_MINGW32=ON
-```
-
-В CLion: `Settings → Build, Execution, Deployment → CMake → CMake options`:
+В CLion: `Settings → Build, Execution, Deployment → CMake → CMake options`
 
 ```
 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
 ```
 
-затем `Tools → CMake → Reset Cache and Reload Project`.
+затем `Tools → CMake → Reset Cache and Reload Project` (старый каталог сборки обязательно
+удалить: платформа и компилятор кэшируются в `CMakeCache.txt`).
+
+#### Встроенная проверка результата
+
+После линковки каждой цели выполняется `cmake/check_exe.cmake`, который валит сборку, если:
+
+| Проверка | Сообщение |
+| --- | --- |
+| расширение не `.exe` | `ожидался .exe, получено ''` |
+| нет сигнатуры `MZ` | `нет сигнатуры MZ — это не Windows-бинарник` |
+| собран x64 (`Machine = 0x8664`) | `собран 64-битный exe (x64) — на Server 2003 x86 он не запустится` |
+
+Так «незаметно» собрать ELF или 64-битный бинарник уже нельзя: сборка падает сразу.
+
+Плюс `toolchain-mingw32.cmake` задаёт `CMAKE_SYSTEM_VERSION 5.02`, `-static
+-static-libgcc -static-libstdc++` и `-Wl,--major-subsystem-version,5,--minor-subsystem-version,2`,
+то есть PE-заголовок помечается как «требуется Windows 5.2» — ровно Server 2003.
+
+#### Сборка Linux-бинарника (только для самопроверок)
+
+Иногда удобно прогнать `--selftest` прямо на хосте. Для этого есть явный «люк»:
+
+```bash
+cmake -S . -B build-linux -DBROOTFORCE_ALLOW_LINUX_BUILD=ON
+cmake --build build-linux
+./build-linux/docBroot --selftest   # 11/11
+./build-linux/mdbBroot --selftest   # 10/10
+```
+
+Такая сборка выдаёт предупреждение, что `.exe` не получится, и не проверяется на PE.
 
 ### Совместимость с Windows Server 2003
 
@@ -74,6 +102,8 @@ cmake -S . -B build32 -DBROOTFORCE_TRY_MINGW32=ON
 | Целевая версия | `_WIN32_WINNT=0x0502`, `WINVER=0x0502` (переопределяется `-DBROOTFORCE_WINVER=0x0501` для XP) |
 | 64-битная сборка | для 2003 x86 не подходит — нужен именно 32-битный toolchain |
 | Потоки | не используются (`std::thread`/`std::mutex` в коде нет), поэтому `libwinpthread` не требуется |
+| PE-заголовок | `--major-subsystem-version 5 --minor-subsystem-version 2` — система «узнаёт» Server 2003 |
+| Проверка результата | `cmake/check_exe.cmake` валит сборку, если получился ELF или x64 |
 
 Кросс-компиляция под 32-битную Windows (например, для Server 2003 x86):
 

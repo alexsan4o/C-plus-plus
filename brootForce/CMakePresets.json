@@ -1,0 +1,43 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows32",
+      "displayName": "Windows 32-bit (Server 2003), MinGW",
+      "description": "Сборка .exe под Windows Server 2003 / XP x86. Требует i686-w64-mingw32-g++.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build32",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchain-mingw32.cmake",
+        "CMAKE_BUILD_TYPE": "Release",
+        "BROOTFORCE_WINVER": "0x0502"
+      }
+    },
+    {
+      "name": "windows32-debug",
+      "displayName": "Windows 32-bit (Server 2003), MinGW, Debug",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build32-debug",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchain-mingw32.cmake",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BROOTFORCE_WINVER": "0x0502"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows32",
+      "configurePreset": "windows32"
+    },
+    {
+      "name": "windows32-debug",
+      "configurePreset": "windows32-debug"
+    }
+  ]
+}
