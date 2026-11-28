@@ -1,26 +1,83 @@
-cmake_minimum_required(VERSION 4.3)
+cmake_minimum_required(VERSION 3.16)
 project(brootForce LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_SYSTEM_NAME Windows)
 
-add_executable(bf main.cpp
-        brootWithBase.cpp
-        brootWithBase.h
-        brootWithRandPass.cpp
-        brootWithRandPass.h
-        brootForceWithMask.cpp
-        brootForceWithMask.h
-        brootMDBFile.cpp
-        brootMDBFile.h
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+#include <windows.h>
+int main() { return 0; }
+" BROOTFORCE_HAVE_WINDOWS)
+
+# ---------------------------------------------------------------------------
+# mdbBroot — восстановление пароля базы Access (.mdb, Jet 3/Jet 4).
+# Чистый C++, собирается и на Linux (удобно для --selftest).
+# ---------------------------------------------------------------------------
+add_executable(mdbBroot
+        mdbBroot/main.cpp
+        mdbBroot/brootMDBFile.cpp
+        mdbBroot/brootMDBFile.h
+        common/console.cpp
+        common/console.h
 )
+target_include_directories(mdbBroot PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/mdbBroot
+        ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
-target_compile_definitions(bf PRIVATE
-        _WIN32_WINNT=0x0502
-        WINVER=0x0502
-        UNICODE
-        _UNICODE
+# ---------------------------------------------------------------------------
+# docBroot — подбор пароля к документу Word (.doc) через окна Win32.
+# Требует windows.h, поэтому собирается только на Windows / MinGW.
+# ---------------------------------------------------------------------------
+if(NOT BROOTFORCE_HAVE_WINDOWS)
+    message(STATUS "windows.h не найден: docBroot пропущен (нужна Windows-сборка)")
+    return()
+endif()
+
+add_executable(docBroot
+        docBroot/main.cpp
+        docBroot/wordDialog.cpp
+        docBroot/wordDialog.h
+        docBroot/brootWithBase.cpp
+        docBroot/brootWithBase.h
+        docBroot/brootWithRandPass.cpp
+        docBroot/brootWithRandPass.h
+        docBroot/brootForceWithMask.cpp
+        docBroot/brootForceWithMask.h
+        common/console.cpp
+        common/console.h
 )
+target_include_directories(docBroot PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/docBroot
+        ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
-target_link_libraries(bf PRIVATE -static)
+target_compile_definitions(docBroot PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_definitions(mdbBroot PRIVATE WIN32_LEAN_AND_MEAN)
+
+# Код должен запускаться и на Windows XP/Server 2003 (лабораторная VM).
+# 0x0502 = Server 2003 / XP x64, 0x0501 = XP.
+if(NOT DEFINED BROOTFORCE_WINVER)
+    set(BROOTFORCE_WINVER 0x0502 CACHE STRING
+            "Целевая версия Windows: 0x0502 = Server 2003/XP x64, 0x0501 = XP")
+endif()
+
+foreach(target docBroot mdbBroot)
+    target_compile_definitions(${target} PRIVATE
+            _WIN32_WINNT=${BROOTFORCE_WINVER}
+            WINVER=${BROOTFORCE_WINVER)
+
+    # Статическая CRT: рядом с exe не нужны libstdc++/libgcc/winpthread,
+    # иначе на чистой виртуальной машине программа не запускается.
+    if(MINGW)
+        target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+    elseif(MSVC)
+        set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+endforeach()
+
+# Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.
+add_custom_command(TARGET docBroot POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/basic_weak_passwords.txt"
+        "$<TARGET_FILE_DIR:docBroot>/basic_weak_passwords.txt"
+        COMMENT "Копирую basic_weak_passwords.txt рядом с docBroot.exe")

@@ -1,0 +1,77 @@
+//
+// Created by alexandr_eblan on 26.11.2026.
+//
+// Подбор паролей по маске «Фамилия + 4 цифры».
+//
+
+#include "brootForceWithMask.h"
+
+#include <cctype>
+#include <cstdio>
+#include <random>
+#include <stdexcept>
+#include <unordered_set>
+
+#include "console.h"
+#include "wordDialog.h"
+
+namespace bf::doc {
+
+std::string formatBase(std::string base) {
+    if (base.empty()) {
+        return base;
+    }
+    base[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(base[0])));
+    for (std::size_t i = 1; i < base.size(); ++i) {
+        base[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(base[i])));
+    }
+    return base;
+}
+
+MaskResult generateMaskedPassword(const std::string &rawSurname,
+                                  std::string &foundPassword)
+{
+    foundPassword.clear();
+
+    if (rawSurname.empty()) {
+        throw std::invalid_argument("Фамилия не может быть пустой");
+    }
+
+    if (!findPasswordDialog()) {
+        return MaskResult::NoDialog;
+    }
+
+    static std::mt19937 gen(std::random_device{}());
+    std::unordered_set<std::string> usedPasswords;
+
+    std::uniform_int_distribution<int> numDist(0, 9999);
+    const std::string prefix = formatBase(rawSurname);
+
+    // Ровно 10 000 уникальных комбинаций; берём с запасом на повторы.
+    constexpr int kMaxAttempts = 50000;
+
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        char digits[5] = {};
+        std::snprintf(digits, sizeof(digits), "%04d", numDist(gen));
+
+        const std::string password = prefix + digits;
+        if (!usedPasswords.insert(password).second) {
+            continue;
+        }
+
+        const TryResult result = tryPassword(password);
+        if (result == TryResult::Accepted) {
+            foundPassword = password;
+            return MaskResult::Found;
+        }
+
+        if (result == TryResult::NoDialog || result == TryResult::Timeout) {
+            printlnUtf8(std::string("  ") + describe(result));
+            return MaskResult::Exhausted;
+        }
+    }
+
+    return MaskResult::Exhausted;
+}
+
+} // namespace bf::doc
