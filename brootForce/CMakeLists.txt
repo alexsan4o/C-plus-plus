@@ -16,6 +16,26 @@ project(brootForce LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# --- Диагностика платформы ---------------------------------------------------
+# Расширение .exe добавляет только Windows-платформа CMake. Если собрать проект
+# обычным Linux-компилятором, получится ELF-файл БЕЗ расширения (и он не запустится
+# на Windows). Чтобы это было видно сразу, печатаем ключевые параметры.
+message(STATUS "brootForce: цель сборки = '${CMAKE_SYSTEM_NAME}'")
+message(STATUS "brootForce: компилятор  = ${CMAKE_CXX_COMPILER}")
+message(STATUS "brootForce: расширение  = '${CMAKE_EXECUTABLE_SUFFIX}'")
+
+if(NOT BROOTFORCE_HAVE_WINDOWS)
+    message(WARNING
+            "brootForce: цель сборки — не Windows, поэтому docBroot/mdbBroot получатся "
+            "Linux-бинарниками без расширения .exe.\n"
+            "Для Windows-сборки нужен toolchain-файл:\n"
+            "  cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
+            "В CLion: Settings -> Build, Execution, Deployment -> CMake -> CMake options:\n"
+            "  -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake\n"
+            "Если toolchain указан, а сообщение осталось — удалите каталог сборки: "
+            "платформа и компилятор кэшируются в CMakeCache.txt.")
+endif()
+
 # ---------------------------------------------------------------------------
 # mdbBroot — восстановление пароля базы Access (.mdb, Jet 3/Jet 4).
 # ---------------------------------------------------------------------------
