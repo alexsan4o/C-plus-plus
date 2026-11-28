@@ -46,15 +46,15 @@ bf::doc::BaseResult tryDictionary(std::string &password) {
     std::vector<std::string> dictionary;
     std::string error;
 
-    const std::filesystem::path dictionaryPath = bf::findDataFile(kDictionaryFile);
+    const std::string dictionaryPath = bf::findDataFile(kDictionaryFile);
     if (dictionaryPath.empty()) {
         bf::printlnUtf8("  Файл словаря не найден. Ожидался рядом с программой:");
-        bf::printlnUtf8("  " + bf::dataFileNearExe(kDictionaryFile).string());
+        bf::printlnUtf8("  " + bf::dataFileNearExe(kDictionaryFile));
         return bf::doc::BaseResult::NotFound;
     }
-    bf::printlnUtf8("  Словарь: " + dictionaryPath.string());
+    bf::printlnUtf8("  Словарь: " + dictionaryPath);
 
-    if (!bf::doc::loadDictionary(dictionaryPath.string(), dictionary, error)) {
+    if (!bf::doc::loadDictionary(dictionaryPath, dictionary, error)) {
         bf::printlnUtf8("  Ошибка: " + error);
         return bf::doc::BaseResult::NotFound;
     }
@@ -166,10 +166,10 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
 
     std::vector<std::string> dictionary;
     std::string dictionaryError;
-    const std::filesystem::path dictionaryPath = bf::findDataFile(kDictionaryFile);
+    const std::string dictionaryPath = bf::findDataFile(kDictionaryFile);
     if (!dictionaryPath.empty() &&
-        bf::doc::loadDictionary(dictionaryPath.string(), dictionary, dictionaryError)) {
-        bf::printlnUtf8("Словарь       : " + dictionaryPath.string() + " (" +
+        bf::doc::loadDictionary(dictionaryPath, dictionary, dictionaryError)) {
+        bf::printlnUtf8("Словарь       : " + dictionaryPath + " (" +
                         std::to_string(dictionary.size()) + " слов)");
     } else {
         bf::printlnUtf8("Словарь не найден, проверяю только перебор.");

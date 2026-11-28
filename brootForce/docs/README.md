@@ -19,6 +19,62 @@ cmake --build build --config Release
 Подбор по хэшу из `.doc` работает и на Linux — `docBroot` собирается там же, окно Word
 просто недоступно (функции возвращают «диалог не найден»).
 
+### Сборка .exe под Windows Server 2003
+
+Расширение `.exe` появляется только при Windows-цели сборки — её задаёт toolchain-файл.
+Без него CMake собирает Linux-бинарник без расширения (при конфигурации это видно по
+строкам `цель сборки = 'Linux'` и предупреждению).
+
+Важно для Server 2003 (NT 5.2): MinGW-w64 по умолчанию целится в Windows Vista и новее,
+поэтому **нужен toolchain-файл** — он задаёт `_WIN32_WINNT=0x0502` и 32-битную цель (i686).
+Просто переключить компилятор в CLion недостаточно: платформа и компилятор кэшируются
+в `CMakeCache.txt`, поэтому каталог сборки надо удалить и создать заново.
+
+```bash
+rm -rf build32
+cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
+cmake --build build32
+# результат: build32/docBroot.exe и build32/mdbBroot.exe
+```
+
+Проверка результата:
+
+```bash
+file build32/docBroot.exe     # должно быть: PE32 executable (console) Intel 80386, for MS Windows
+```
+
+Если `i686-w64-mingw32-g++` лежит не в `/usr/bin`, укажите пути явно:
+
+```bash
+cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake \
+      -DCMAKE_C_COMPILER=/path/to/i686-w64-mingw32-gcc \
+      -DCMAKE_CXX_COMPILER=/path/to/i686-w64-mingw32-g++
+```
+
+Либо попросите CMake найти компилятор самому (только если он есть в `PATH`):
+
+```bash
+cmake -S . -B build32 -DBROOTFORCE_TRY_MINGW32=ON
+```
+
+В CLion: `Settings → Build, Execution, Deployment → CMake → CMake options`:
+
+```
+-DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
+```
+
+затем `Tools → CMake → Reset Cache and Reload Project`.
+
+### Совместимость с Windows Server 2003
+
+| Что | Решение |
+| --- | --- |
+| `std::filesystem` | не используется: его реализация в MinGW обращается к `GetFileInformationByHandleEx`, которой в 2003 нет. Пути — `std::string`, файловая система — Win32 API |
+| RPC/исключения MinGW | `-static -static-libgcc -static-libstdc++` — без DLL рядом с exe |
+| Целевая версия | `_WIN32_WINNT=0x0502`, `WINVER=0x0502` (переопределяется `-DBROOTFORCE_WINVER=0x0501` для XP) |
+| 64-битная сборка | для 2003 x86 не подходит — нужен именно 32-битный toolchain |
+| Потоки | не используются (`std::thread`/`std::mutex` в коде нет), поэтому `libwinpthread` не требуется |
+
 Кросс-компиляция под 32-битную Windows (например, для Server 2003 x86):
 
 ```bash
