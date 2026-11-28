@@ -5,7 +5,11 @@
 #   1) расширение .exe (иначе собралась Linux-цель);
 #   2) сигнатуру "MZ" в начале файла (а не ELF);
 #   3) поле Machine в PE-заголовке: 0x014C = i386 (нужно для Server 2003 x86),
-#      0x8664 = x64 (не запустится на 32-битной 2003).
+#      0x8664 = x64 (не запустится на 32-битной 2003);
+#   4) версию подсистемы: больше 5.2 — значит exe требует Vista/7/10 и на 2003
+#      не запустится («не является приложением Win32»);
+#   5) таблицу импорта: api-ms-win-crt-*.dll (UCRT) или VCRUNTIME/MSVCP — это внешний
+#      рантайм, которого на чистой Server 2003 нет. Рантайм должен быть вшит в exe.
 
 if(NOT EXISTS "${TARGET_FILE}")
     message(FATAL_ERROR "${TARGET_NAME}: файл не создан: ${TARGET_FILE}")
@@ -48,3 +52,43 @@ elseif(_machine_hex STREQUAL "6486")
 else()
     message(WARNING "${TARGET_NAME}: неожиданное поле Machine 0x${_machine_hex}")
 endif()
+
+# --- Версия подсистемы -------------------------------------------------------
+# Optional-заголовок: Magic (2) @0, AddressOfEntryPoint (4) @16, ImageBase (4) @28,
+# MajorSubsystemVersion (2) @48, MinorSubsystemVersion (2) @50 — смещения от начала
+# Optional-заголовка, который идёт сразу за 20-байтным FileHeader.
+math(EXPR _subsystem_version_offset "${_lfanew} + 24 + 48")
+file(READ "${TARGET_FILE}" _subsys_hex OFFSET ${_subsystem_version_offset} LIMIT 4 HEX)
+string(SUBSTRING "${_subsys_hex}" 2 2 _sv_major_hex)
+string(SUBSTRING "${_subsys_hex}" 0 2 _sv_major_lo)
+string(SUBSTRING "${_subsys_hex}" 6 2 _sv_minor_hex)
+string(SUBSTRING "${_subsys_hex}" 4 2 _sv_minor_lo)
+math(EXPR _subsys_major "0x${_sv_major_hex}${_sv_major_lo}")
+math(EXPR _subsys_minor "0x${_sv_minor_hex}${_sv_minor_lo}")
+if(_subsys_major GREATER 5)
+    message(FATAL_ERROR
+            "${TARGET_NAME}: exe требует Windows ${_subsys_major}.${_subsys_minor} "
+            "(в заголовке PE), а на Windows Server 2003 (NT 5.2) он не запустится.\n"
+            "Нужен линкер с флагом -Wl,--major-subsystem-version,5,--minor-subsystem-version,2 "
+            "и MinGW-w64, собранный под msvcrt (не UCRT).")
+endif()
+message(STATUS "${TARGET_NAME}: подсистема Windows ${_subsys_major}.${_subsys_minor} — ok")
+
+# --- Рантайм не должен быть внешним -----------------------------------------
+# Ищем в файле имена DLL, которые линкер записал в таблицу импорта.
+# ВАЖНО: искать надо через string(FIND, ...), а не MATCHES — в именах есть «+»
+# и «-», и как регулярное выражение «libstdc++» не компилируется.
+# Файл читается БЕЗ HEX, чтобы искать обычный текст, а не его шестнадцатеричное
+# представление (иначе 'api-ms-win-crt' никогда не совпадёт).
+file(READ "${TARGET_FILE}" _exe_text)
+foreach(_bad "api-ms-win-crt" "vcruntime" "msvcp" "ucrtbase" "libgcc_s" "libstdc++" "libwinpthread")
+    string(FIND "${_exe_text}" "${_bad}" _found_at)
+    if(_found_at GREATER -1)
+        message(FATAL_ERROR
+                "${TARGET_NAME}: exe зависит от внешнего рантайма '${_bad}' — на чистой "
+                "Windows Server 2003 таких DLL нет, программа не запустится.\n"
+                "Рантайм должен быть вшит в exe (-static -static-libgcc -static-libstdc++) "
+                "и тулчейн должен быть собран под msvcrt, а не UCRT.")
+    endif()
+endforeach()
+message(STATUS "${TARGET_NAME}: внешнего рантайма нет — рантайм вшит в exe")

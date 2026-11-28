@@ -14,8 +14,9 @@
 #include "brootWithBase.h"
 
 #include <algorithm>
-#include <fstream>
+#include <cstdint>
 #include <unordered_set>
+#include <vector>
 
 #include "console.h"
 #include "wordDialog.h"
@@ -37,20 +38,36 @@ bool loadDictionary(const std::string &filePath,
 
     // Только чтение: раньше использовался std::fstream (in|out), из-за чего «Unable to open»
     // появлялся даже на файле, доступном только для чтения, и в папке без прав на запись.
-    std::ifstream file(filePath);
-    if (!file) {
-        error = "не удалось открыть файл словаря: " + filePath;
+    //
+    // Файл читается через bf::readFileBytes (на Windows путь переводится в UTF-16 и файл
+    // открывается _wfopen), поэтому кириллица в пути к словарю тоже работает.
+    std::vector<std::uint8_t> raw;
+    std::string readError;
+    if (!bf::readFileBytes(filePath, raw, readError)) {
+        error = "не удалось открыть файл словаря: " + filePath + " (" + readError + ")";
         return false;
     }
 
-    std::string line;
-    while (std::getline(file, line)) {
+    std::string text(raw.begin(), raw.end());
+    // Словарь мог быть сохранён «Блокнотом» в ANSI (cp1251) — тогда перекодируем,
+    // иначе русские слова в нём станут мусором и не совпадут с паролем.
+    text = bf::healUtf8(text);
+
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t end = text.find('\n', start);
+        std::string line = text.substr(start, end == std::string::npos ? std::string::npos
+                                                                      : end - start);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back(); // файл может быть в формате CRLF
         }
         if (!line.empty()) {
             dictionary.push_back(line);
         }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
     }
 
     if (dictionary.empty()) {

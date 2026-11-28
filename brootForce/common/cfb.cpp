@@ -8,7 +8,8 @@
 #include "cfb.h"
 
 #include <cstring>
-#include <fstream>
+
+#include "console.h"
 
 namespace bf::cfb {
 namespace {
@@ -55,25 +56,16 @@ std::uint32_t CompoundFile::sectorOffset(std::uint32_t sector) const {
 bool CompoundFile::open(const std::string &path, std::string &error) {
     error.clear();
 
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        error = "не удалось открыть файл: " + path;
+    // Чтение — через bf::readFileBytes: на Windows путь переводится в UTF-16 и файл
+    // открывается _wfopen, иначе кириллица в пути не работала (ANSI-кодовая страница
+    // системы не совпадает с UTF-8, в котором программа хранит пути).
+    Bytes data;
+    if (!bf::readFileBytes(path, data, error)) {
         return false;
     }
 
-    file.seekg(0, std::ios::end);
-    const auto size = static_cast<std::size_t>(file.tellg());
-    file.seekg(0, std::ios::beg);
-
-    if (size < 512) {
+    if (data.size() < 512) {
         error = "файл слишком маленький, чтобы быть документом Office";
-        return false;
-    }
-
-    Bytes data(size);
-    file.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(size));
-    if (static_cast<std::size_t>(file.gcount()) != size) {
-        error = "не удалось прочитать файл целиком: " + path;
         return false;
     }
 

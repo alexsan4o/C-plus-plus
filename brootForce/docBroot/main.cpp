@@ -24,6 +24,13 @@
 #include "console.h"
 #include "wordDialog.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> // GetConsoleOutputCP — для диагностики в --encoding
+#endif
+
 namespace {
 
 constexpr const char *kDictionaryFile = "basic_weak_passwords.txt";
@@ -136,6 +143,7 @@ void printHashHelp() {
     bf::printlnUtf8("  docBroot --brute <файл.doc> [min] [max]");
     bf::printlnUtf8("                                 — словарь + перебор a-z0-9 длины min..max");
     bf::printlnUtf8("  docBroot --selftest            — самопроверка разбора (файл не нужен)");
+    bf::printlnUtf8("  docBroot --encoding            — показать, как программа видит русский текст");
     bf::printlnUtf8("");
     bf::printlnUtf8("Поддерживаются .doc Word 97 (RC4/MD5) и Word 2000-2003 (RC4 CryptoAPI/SHA-1).");
     bf::printlnUtf8("Word при этом не нужен: пароль проверяется по verifier'у из самого файла.");
@@ -202,9 +210,38 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
 }
 
 int runSelfTestMode() {
-    bool ok = bf::doc::hash::runSelfTest(std::cout);
-    ok = bf::crypto::runSelfTest(std::cout) && ok;
+    bool ok = bf::doc::hash::runSelfTest(bf::consoleStream());
+    ok = bf::crypto::runSelfTest(bf::consoleStream()) && ok;
     return ok ? 0 : 1;
+}
+
+// Диагностика кодировки: печатает русский текст и кодовые точки UTF-8 своими байтами.
+// Нужна, чтобы отличить «сломанный вывод» (текст не дошёл до консоли) от «сломанного
+// шрифта консоли» (байты верные, а буквы рисуются неверно).
+int runEncodingCheck() {
+    bf::printlnUtf8("Проверка русского текста в консоли:");
+    bf::printlnUtf8("  вывод: " + bf::consoleOutputMode());
+#ifdef _WIN32
+    bf::printlnUtf8("  кодовая страница вывода Windows: " +
+                    std::to_string(GetConsoleOutputCP()));
+#endif
+    bf::printlnUtf8("  АБВГДЕЁЖЗИЙ абвгдеёжзий");
+    bf::printlnUtf8("  Пароль найден: пароль123");
+    bf::printlnUtf8("  Съешь же ещё этих мягких французских булок, да выпей чаю.");
+
+    // Кодовые точки печатаются как ASCII-шестёрки — они видны при любой кодировке.
+    const std::string sample = "Пароль";
+    std::string codes;
+    for (const char ch : sample) {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        static const char *const hex = "0123456789ABCDEF";
+        codes.push_back(hex[byte >> 4]);
+        codes.push_back(hex[byte & 0x0F]);
+        codes.push_back(' ');
+    }
+    bf::printlnUtf8("  байты слова «Пароль» в UTF-8: " + codes);
+    bf::printlnUtf8("  ожидается: D0 9F D0 B0 D1 80 D0 BE D0 BB D1 8C");
+    return 0;
 }
 
 } // namespace
@@ -217,8 +254,13 @@ int main(int argc, char **argv) {
     bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
     bf::printlnUtf8("");
 
+    // Аргументы берутся в UTF-8 (bf::commandLineArgs): в argv они приходят в
+    // ANSI-кодировке, где кириллический путь к документу теряется.
+    const std::vector<std::string> args = bf::commandLineArgs(argc, argv);
+    const std::size_t argCount = args.size();
+
     // --- Режимы без окна Word: подбор по хэшу из файла ---------------------
-    const std::string firstArg = argc > 1 ? argv[1] : "";
+    const std::string firstArg = argCount > 1 ? args[1] : "";
 
     if (firstArg == "--selftest") {
         const int result = runSelfTestMode();
@@ -232,26 +274,32 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (firstArg == "--encoding") {
+        const int result = runEncodingCheck();
+        bf::pauseBeforeExit();
+        return result;
+    }
+
     if (firstArg == "--brute") {
-        if (argc < 3) {
+        if (argCount < 3) {
             bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
             bf::pauseBeforeExit();
             return 1;
         }
-        const int minLength = argc > 3 ? std::atoi(argv[3]) : 4;
-        const int maxLength = argc > 4 ? std::atoi(argv[4]) : 6;
-        const int result = runHashMode(argv[2], true, minLength, maxLength);
+        const int minLength = argCount > 3 ? std::atoi(args[3].c_str()) : 4;
+        const int maxLength = argCount > 4 ? std::atoi(args[4].c_str()) : 6;
+        const int result = runHashMode(args[2], true, minLength, maxLength);
         bf::pauseBeforeExit(true);
         return result;
     }
 
     if (firstArg == "--hash") {
-        if (argc < 3) {
+        if (argCount < 3) {
             bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
             bf::pauseBeforeExit();
             return 1;
         }
-        const int result = runHashMode(argv[2], false, 0, 0);
+        const int result = runHashMode(args[2], false, 0, 0);
         bf::pauseBeforeExit(true);
         return result;
     }

@@ -83,7 +83,10 @@ int main(int argc, char **argv) {
     bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
     bf::printlnUtf8("");
 
-    const std::string firstArg = argc > 1 ? argv[1] : "";
+    // Аргументы берутся в UTF-8 (bf::commandLineArgs): argv приходит в ANSI-кодировке,
+    // в которой кириллический путь к базе не читается.
+    const std::vector<std::string> args = bf::commandLineArgs(argc, argv);
+    const std::string firstArg = args.size() > 1 ? args[1] : "";
 
     if (firstArg == "--help" || firstArg == "-h" || firstArg == "/?") {
         printHelp();
@@ -92,7 +95,7 @@ int main(int argc, char **argv) {
     }
 
     if (firstArg == "--selftest") {
-        const bool ok = bf::jet::runSelfTest(std::cout);
+        const bool ok = bf::jet::runSelfTest(bf::consoleStream());
         bf::pauseBeforeExit();
         return ok ? 0 : 1;
     }
@@ -104,8 +107,9 @@ int main(int argc, char **argv) {
     }
 
     bf::printUtf8("Путь к MDB-файлу: ");
-    std::string path;
-    std::getline(std::cin, path);
+    // Ввод — через ReadConsoleW (bf::readLineUtf8): тогда кириллица, набранная
+    // в консоли, приходит как Unicode, а не как байты cp866.
+    std::string path = bf::readLineUtf8();
 
     // Убираем кавычки и пробелы, которые появляются при перетаскивании файла в консоль.
     while (!path.empty() && (path.front() == '"' || path.front() == ' ')) {
