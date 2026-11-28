@@ -1,18 +1,20 @@
 cmake_minimum_required(VERSION 3.16)
-project(brootForce LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# Признак Windows-сборки. Важно: check_cxx_source_compiles здесь использовать нельзя —
-# при кросс-компиляции (CMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake) проверка компилирует
-# и линкует программу под Windows, запустить её на Linux невозможно, и проверка всегда
-# падает: CMake решил бы, что windows.h нет, и молча пропустил docBroot.
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Windows" OR MINGW)
+# Признак Windows-сборки определяем ДО project(): toolchain-файл задаёт
+# CMAKE_SYSTEM_NAME раньше, а MINGW на Linux-хосте не выставляется вообще.
+#
+# check_cxx_source_compiles здесь использовать нельзя: при кросс-компиляции он компилирует
+# и линкует программу под Windows, запустить её на Linux невозможно — проверка всегда
+# падает, и docBroot молча пропускается.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows" OR MINGW OR WIN32)
     set(BROOTFORCE_HAVE_WINDOWS TRUE)
 else()
     set(BROOTFORCE_HAVE_WINDOWS FALSE)
 endif()
+
+project(brootForce LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---------------------------------------------------------------------------
 # mdbBroot — восстановление пароля базы Access (.mdb, Jet 3/Jet 4).
@@ -71,7 +73,8 @@ if(BROOTFORCE_HAVE_WINDOWS)
     foreach(target docBroot mdbBroot)
         target_compile_definitions(${target} PRIVATE
                 _WIN32_WINNT=${BROOTFORCE_WINVER}
-                WINVER=${BROOTFORCE_WINVER)
+                WINVER=${BROOTFORCE_WINVER}
+        )
 
         # Статическая CRT: рядом с exe не нужны libstdc++/libgcc/winpthread,
         # иначе на чистой виртуальной машине программа не запускается.
