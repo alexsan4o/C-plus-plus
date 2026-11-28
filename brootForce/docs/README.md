@@ -88,7 +88,10 @@ DLL, уже нельзя: сборка падает сразу с объясне
 > Варианты, как получить годный exe:
 > 1. **GitHub Actions** (`.github/workflows/build-windows-exe.yml`) — собирает MinGW-w64
 >    под msvcrt на Windows-раннере и выкладывает готовые `docBroot.exe` / `mdbBroot.exe`
->    артефактом. Самый простой путь, локальный тулчейн не нужен.
+>    артефактом `brootForce-win32` (вкладка Actions → нужный запуск → Artifacts).
+>    Самый простой путь: локальный тулчейн не нужен. В этом workflow exe ещё и
+>    запускаются — `--selftest` и `--encoding` — так что кодировка проверяется
+>    на настоящей Windows.
 > 2. **Свой MinGW-w64 под msvcrt** (WinLibs «msvcrt» сборка или mingw-builds) — и указать
 >    его компиляторы явно:
 >    `cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
