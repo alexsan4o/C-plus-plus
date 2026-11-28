@@ -28,8 +28,9 @@ std::filesystem::path dataFileNearExe(const std::string &fileName);
 void printUtf8(const std::string &text);
 void printlnUtf8(const std::string &text);
 
-// Ожидание Enter перед закрытием консоли.
-void pauseBeforeExit();
+// Ожидание Enter перед закрытием консоли (в неинтерактивном режиме не ждёт).
+// quiet = true — без подсказки (когда после вывода и так всё понятно).
+void pauseBeforeExit(bool quiet = false);
 
 } // namespace bf
 

@@ -7,17 +7,31 @@
 //   1. успехом считалось простое исчезновение окна «Пароль» — теперь окно ошибки
 //      ищется в нескольких вариантах, а перед объявлением успеха происходит повторная
 //      проверка (окно ошибки / повторный запрос пароля);
-//   2. неверный пароль больше не возвращается как найденный (см. историю в docs/);
+//   2. неверный пароль больше не возвращается как найденный;
 //   3. пароль отправляется в UTF-16LE (раньше байты строки отправлялись как wchar_t —
 //      для паролей с не-ASCII символами это давало мусор);
 //   4. если поле ввода не найдено, Enter отправляется в окно диалога, а не в nullptr.
+//
+// Вне Windows окон Word нет, поэтому эта часть заменена заглушками: подбор через Word
+// там недоступен, но подбор по хэшу из файла (docPasswordHash.cpp) работает везде.
+//
 
 #include "wordDialog.h"
+
+#if defined(_WIN32)
 
 #include <chrono>
 #include <thread>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 namespace bf::doc {
+
+std::wstring toWide(const std::string &text);
+
 namespace {
 
 // Сколько ждать реакции Word на введённый пароль.
@@ -213,3 +227,44 @@ const char *describe(TryResult result) {
 }
 
 } // namespace bf::doc
+
+#else // ---------------------------------------------------------------- не-Windows
+
+namespace bf::doc {
+
+std::wstring toWide(const std::string &text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (const char ch : text) {
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+void TypeTextToWindow(HWND, const std::wstring &) {}
+
+HWND findPasswordDialog() {
+    return nullptr;
+}
+
+TryResult tryPassword(const std::string &) {
+    return TryResult::NoDialog;
+}
+
+const char *describe(TryResult result) {
+    switch (result) {
+    case TryResult::Accepted:
+        return "пароль принят";
+    case TryResult::Wrong:
+        return "неверный пароль";
+    case TryResult::NoDialog:
+        return "окно ввода пароля не найдено";
+    case TryResult::Timeout:
+        return "Word не ответил за отведённое время";
+    }
+    return "неизвестный результат";
+}
+
+} // namespace bf::doc
+
+#endif // _WIN32

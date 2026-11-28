@@ -73,11 +73,25 @@ void printlnUtf8(const std::string &text) {
     std::cout.flush();
 }
 
-void pauseBeforeExit() {
-    std::cout << "\nНажмите Enter, чтобы закрыть окно...";
-    std::cout.flush();
+void pauseBeforeExit(bool quiet) {
+    // Если stdin — не терминал (запуск из скрипта, перенаправление), не ждём ввода:
+    // иначе программа «зависает» и мешает проверке в CI.
+#ifdef _WIN32
+    if (!quiet) {
+        std::cout << "\nНажмите Enter, чтобы закрыть окно...";
+        std::cout.flush();
+    }
+    if (std::cin.eof() || !std::cin.good()) {
+        return;
+    }
     std::string ignored;
     std::getline(std::cin, ignored);
+    if (!quiet) {
+        std::cout << '\n';
+    }
+#else
+    (void)quiet;
+#endif
 }
 
 } // namespace bf

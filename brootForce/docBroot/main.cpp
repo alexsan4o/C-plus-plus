@@ -11,11 +11,14 @@
 // файлам на виртуальной машине.
 //
 
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "brootForceWithMask.h"
+#include "docPasswordHash.h"
+#include "hashes.h"
 #include "brootWithBase.h"
 #include "brootWithRandPass.h"
 #include "console.h"
@@ -124,14 +127,140 @@ bf::doc::MaskResult tryMask(const std::vector<std::string> &surnames,
     return bf::doc::MaskResult::Exhausted;
 }
 
+// Выводит справку по режиму подбора по хэшу.
+void printHashHelp() {
+    bf::printlnUtf8("Использование:");
+    bf::printlnUtf8("  docBroot                       — подбор через окно Word (интерактивно)");
+    bf::printlnUtf8("  docBroot <файл.doc>            — подбор по хэшу из файла, только словарь");
+    bf::printlnUtf8("  docBroot --hash <файл.doc>     — то же самое");
+    bf::printlnUtf8("  docBroot --brute <файл.doc> [min] [max]");
+    bf::printlnUtf8("                                 — словарь + перебор a-z0-9 длины min..max");
+    bf::printlnUtf8("  docBroot --selftest            — самопроверка разбора (файл не нужен)");
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Поддерживаются .doc Word 97 (RC4/MD5) и Word 2000-2003 (RC4 CryptoAPI/SHA-1).");
+    bf::printlnUtf8("Word при этом не нужен: пароль проверяется по verifier'у из самого файла.");
+}
+
+// Подбор по хэшу из файла: быстро, без Word.
+int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int maxLength) {
+    bf::printlnUtf8("Файл: " + filePath);
+
+    bf::doc::hash::DocEncryption info;
+    std::string error;
+    if (!bf::doc::hash::readEncryption(filePath, info, error)) {
+        bf::printlnUtf8("Ошибка: " + error);
+        return 2;
+    }
+
+    bf::printlnUtf8(std::string("Тип шифрования: ") +
+                    (info.cipher == bf::doc::hash::Cipher::Rc4
+                         ? "RC4 (Word 97, MD5)"
+                         : "RC4 CryptoAPI (Word 2000-2003, SHA-1)"));
+
+    if (info.cipher == bf::doc::hash::Cipher::Rc4CryptoApi) {
+        bf::printlnUtf8("Длина ключа   : " + std::to_string(info.keyBits) + " бит");
+        if (!info.cspName.empty()) {
+            bf::printlnUtf8("Провайдер     : " + info.cspName);
+        }
+    }
+
+    std::vector<std::string> dictionary;
+    std::string dictionaryError;
+    const std::filesystem::path dictionaryPath = bf::findDataFile(kDictionaryFile);
+    if (!dictionaryPath.empty() &&
+        bf::doc::loadDictionary(dictionaryPath.string(), dictionary, dictionaryError)) {
+        bf::printlnUtf8("Словарь       : " + dictionaryPath.string() + " (" +
+                        std::to_string(dictionary.size()) + " слов)");
+    } else {
+        bf::printlnUtf8("Словарь не найден, проверяю только перебор.");
+    }
+
+    bf::doc::hash::BruteOptions options;
+    options.bruteForce = bruteForce;
+    options.minLength = minLength;
+    options.maxLength = maxLength;
+
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Ищу пароль...");
+
+    const bf::doc::hash::BruteResult result = bf::doc::hash::crack(info, dictionary, options);
+    bf::printlnUtf8("Проверено вариантов: " + std::to_string(result.attempts));
+
+    if (result.found) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Пароль найден: " + result.password);
+        return 0;
+    }
+
+    if (result.limitReached) {
+        bf::printlnUtf8("Перебор остановлен по лимиту попыток; пароль не найден.");
+        bf::printlnUtf8("Увеличьте диапазон: docBroot --brute <файл.doc> <min> <max>");
+    } else {
+        bf::printlnUtf8("Пароль не найден.");
+    }
+    return 10;
+}
+
+int runSelfTestMode() {
+    bool ok = bf::doc::hash::runSelfTest(std::cout);
+    ok = bf::crypto::runSelfTest(std::cout) && ok;
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     bf::initConsole();
 
     bf::printlnUtf8("docBroot — подбор пароля к документу Word (.doc)");
     bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
     bf::printlnUtf8("");
+
+    // --- Режимы без окна Word: подбор по хэшу из файла ---------------------
+    const std::string firstArg = argc > 1 ? argv[1] : "";
+
+    if (firstArg == "--selftest") {
+        const int result = runSelfTestMode();
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (firstArg == "--help" || firstArg == "-h" || firstArg == "/?") {
+        printHashHelp();
+        bf::pauseBeforeExit();
+        return 0;
+    }
+
+    if (firstArg == "--brute") {
+        if (argc < 3) {
+            bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
+            bf::pauseBeforeExit();
+            return 1;
+        }
+        const int minLength = argc > 3 ? std::atoi(argv[3]) : 4;
+        const int maxLength = argc > 4 ? std::atoi(argv[4]) : 6;
+        const int result = runHashMode(argv[2], true, minLength, maxLength);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (firstArg == "--hash") {
+        if (argc < 3) {
+            bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
+            bf::pauseBeforeExit();
+            return 1;
+        }
+        const int result = runHashMode(argv[2], false, 0, 0);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (!firstArg.empty() && firstArg[0] != '-') {
+        // Имя файла без ключа — сразу подбор по хэшу.
+        const int result = runHashMode(firstArg, false, 0, 0);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
 
     // Единая точка выхода: любой метод может сообщить, что диалог исчез.
     const auto finish = [](int code) {

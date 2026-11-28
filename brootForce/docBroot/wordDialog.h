@@ -6,7 +6,14 @@
 #pragma once
 
 #include <string>
+
+#ifdef _WIN32
 #include <windows.h>
+#else
+// Заглушка для сборки вне Windows: подбор через окно Word там недоступен,
+// но подбор по хэшу из файла работает на любой платформе.
+using HWND = void *;
+#endif
 
 #ifndef BROOTFORCE_WORDDIALOG_H
 #define BROOTFORCE_WORDDIALOG_H
