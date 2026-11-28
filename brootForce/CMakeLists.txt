@@ -11,6 +11,25 @@ else()
     set(BROOTFORCE_HAVE_WINDOWS FALSE)
 endif()
 
+# Если toolchain-файл не передан, но MinGW32 установлен, можно собрать .exe и без него:
+#   cmake -S . -B build32 -DBROOTFORCE_TRY_MINGW32=ON
+# В CLion проще сразу указать -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake.
+option(BROOTFORCE_TRY_MINGW32 "Подобрать i686-w64-mingw32-g++ из PATH для сборки .exe" OFF)
+
+if(NOT BROOTFORCE_HAVE_WINDOWS AND BROOTFORCE_TRY_MINGW32)
+    find_program(BROOTFORCE_MINGW32_CXX NAMES i686-w64-mingw32-g++)
+    find_program(BROOTFORCE_MINGW32_C NAMES i686-w64-mingw32-gcc)
+    if(BROOTFORCE_MINGW32_CXX AND BROOTFORCE_MINGW32_C)
+        set(CMAKE_SYSTEM_NAME Windows)
+        set(CMAKE_CXX_COMPILER "${BROOTFORCE_MINGW32_CXX}")
+        set(CMAKE_C_COMPILER "${BROOTFORCE_MINGW32_C}")
+        set(BROOTFORCE_HAVE_WINDOWS TRUE)
+        message(STATUS "brootForce: найден MinGW32: ${BROOTFORCE_MINGW32_CXX}")
+    else()
+        message(WARNING "brootForce: i686-w64-mingw32-g++ не найден в PATH — .exe собрать не получится")
+    endif()
+endif()
+
 project(brootForce LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -111,7 +130,7 @@ if(BROOTFORCE_HAVE_WINDOWS)
         endif()
 
         if(BROOTFORCE_IS_MINGW)
-            message(STATUS "${target}: MinGW — линкую рантайм статически")
+            message(STATUS "${target}: MinGW — линкую рантайм статически, цель: Windows >= 5.2 (Server 2003)")
             target_link_options(${target} PRIVATE
                     -static
                     -static-libgcc
@@ -137,6 +156,8 @@ if(BROOTFORCE_HAVE_WINDOWS)
             set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
         endif()
     endforeach()
+
+    message(STATUS "brootForce: собираю .exe под Windows >= 5.2 (Server 2003 / XP x64)")
 
     # Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.
     add_custom_command(TARGET docBroot POST_BUILD
