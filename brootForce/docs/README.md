@@ -26,6 +26,19 @@ cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake
 cmake --build build32
 ```
 
+`toolchain-mingw32.cmake` рассчитан на стандартные имена компиляторов (`i686-w64-mingw32-g++`).
+Если MinGW32 поставлен из MSYS2 или распакован в свой каталог, укажите пути явно:
+
+```bash
+cmake -S . -B build32 -DCMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake \
+      -DCMAKE_C_COMPILER=/path/to/i686-w64-mingw32-gcc \
+      -DCMAKE_CXX_COMPILER=/path/to/i686-w64-mingw32-g++
+```
+
+Важно: при кросс-компиляции `docBroot` собирается **всегда** (признак Windows-сборки
+определяется по `WIN32`/`MINGW`, а не пробной компиляцией — она не может запустить
+Windows-бинарник на Linux и всегда «падала»).
+
 После сборки рядом с `docBroot.exe` автоматически появляется `basic_weak_passwords.txt`,
 а исполняемые файлы не требуют `libstdc++-6.dll` / `libwinpthread-1.dll` (статическая CRT).
 

@@ -4,11 +4,15 @@ project(brootForce LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles("
-#include <windows.h>
-int main() { return 0; }
-" BROOTFORCE_HAVE_WINDOWS)
+# Признак Windows-сборки. Важно: check_cxx_source_compiles здесь использовать нельзя —
+# при кросс-компиляции (CMAKE_TOOLCHAIN_FILE=toolchain-mingw32.cmake) проверка компилирует
+# и линкует программу под Windows, запустить её на Linux невозможно, и проверка всегда
+# падает: CMake решил бы, что windows.h нет, и молча пропустил docBroot.
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Windows" OR MINGW)
+    set(BROOTFORCE_HAVE_WINDOWS TRUE)
+else()
+    set(BROOTFORCE_HAVE_WINDOWS FALSE)
+endif()
 
 # ---------------------------------------------------------------------------
 # mdbBroot — восстановление пароля базы Access (.mdb, Jet 3/Jet 4).
