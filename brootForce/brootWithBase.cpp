@@ -39,17 +39,72 @@ int tryBrootWithBase(const std::string& pass) {
         PostMessageW(hEdit, WM_KEYUP, VK_RETURN, 0);
     }
 
-    for (int i = 0; i < 30; ++i) {
-        Sleep(100);
-        HWND hErrorBox = FindWindowW(L"#32770", L"Microsoft Office Word");
-        if (hErrorBox) {
-            std::wcout << L"Result: Wrong Password" << std::endl;
-            HWND hOkBtn = FindWindowExW(hErrorBox, nullptr, L"Button", L"OK");
-            if (hOkBtn) SendMessageW(hOkBtn, BM_CLICK, 0, 0);
-            continue;
+    // Ищем диалог с сообщением о неверном пароле. Он может быть как отдельным
+    // окном Word, так и дочерним окном самого диалога ввода пароля.
+    const auto findPasswordError = [hPwdDialog]() -> HWND {
+        static const wchar_t* const errorCaptions[] = {
+            L"Microsoft Office Word",
+            L"Microsoft Word"
+        };
+
+        for (const wchar_t* caption : errorCaptions) {
+            if (const HWND hWordError = FindWindowW(L"#32770", caption)) {
+                return hWordError;
+            }
         }
+
+        if (hPwdDialog && IsWindow(hPwdDialog)) {
+            return FindWindowExW(hPwdDialog, nullptr, L"#32770", nullptr);
+        }
+
+        return nullptr;
+    };
+
+    constexpr DWORD pollIntervalMs = 100;   // период опроса состояния окон
+    constexpr DWORD waitAfterSubmitMs = 3000; // столько ждём реакции на пароль
+    constexpr DWORD errorBoxGraceMs = 500;  // время на появление окна ошибки
+
+    const auto closeErrorBox = [](HWND hErrorBox) {
+        HWND hOkBtn = FindWindowExW(hErrorBox, nullptr, L"Button", L"OK");
+        if (!hOkBtn) {
+            hOkBtn = FindWindowExW(hErrorBox, nullptr, L"Button", nullptr);
+        }
+        if (hOkBtn) {
+            SendMessageW(hOkBtn, BM_CLICK, 0, 0);
+        }
+    };
+
+    const DWORD deadline = GetTickCount() + waitAfterSubmitMs;
+
+    while (GetTickCount() < deadline) {
+        Sleep(pollIntervalMs);
+
+        if (const HWND hErrorBox = findPasswordError()) {
+            std::wcout << L"Result: Wrong Password" << std::endl;
+            closeErrorBox(hErrorBox);
+            // Пароль отклонён — сразу сообщаем об ошибке, не дожидаясь таймаута.
+            return 1;
+        }
+
         if (!IsWindow(hPwdDialog)) {
-            std::wcout << "Password: " << pass.c_str() << std::endl;
+            // Окно пароля закрылось. Но перед закрытием Word мог успеть показать
+            // окно с ошибкой, поэтому проверяем ещё раз, дав ему немного времени.
+            Sleep(errorBoxGraceMs);
+
+            if (const HWND hLateErrorBox = findPasswordError()) {
+                std::wcout << L"Result: Wrong Password" << std::endl;
+                closeErrorBox(hLateErrorBox);
+                return 1;
+            }
+
+            // Word снова просит пароль — значит предыдущий не подошёл.
+            if (FindWindowW(nullptr, L"Пароль")) {
+                std::wcout << L"Result: Wrong Password" << std::endl;
+                return 1;
+            }
+
+            // Ни окна пароля, ни окна ошибки — пароль принят.
+            std::wcout << L"Password: " << pass.c_str() << std::endl;
             return 0;
         }
     }
