@@ -131,6 +131,12 @@ if(BROOTFORCE_HAVE_WINDOWS)
             endif()
         endif()
 
+        # --- shell32 ---------------------------------------------------------
+        # CommandLineToArgvW (bf::commandLineArgs) живёт в shell32. MinGW её сам не
+        # линкует, а без неё exe падал бы на линковке — и это выяснилось бы только
+        # при сборке под Windows, поэтому линкуем явно и всегда.
+        target_link_libraries(${target} PRIVATE shell32)
+
         if(BROOTFORCE_IS_MINGW)
             message(STATUS "${target}: MinGW — линкую рантайм статически, цель: Windows >= 5.2 (Server 2003)")
             target_link_options(${target} PRIVATE
