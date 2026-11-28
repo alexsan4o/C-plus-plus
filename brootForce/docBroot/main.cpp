@@ -1,0 +1,337 @@
+//
+// docBroot — подбор пароля к документу Microsoft Word (.doc).
+//
+// Программа работает с уже открытым на этой машине окном Word, которое просит пароль
+// (диалог «Пароль»), и перебирает пароли тремя способами:
+//   1. по словарю слабых паролей (basic_weak_passwords.txt) и всем перестановкам слова;
+//   2. случайными строками из заданного алфавита;
+//   3. по маске «Фамилия + 4 цифры».
+//
+// Учебное задание по курсу «Защита программ и данных»: применяется только к учебным
+// файлам на виртуальной машине.
+//
+
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "brootForceWithMask.h"
+#include "docPasswordHash.h"
+#include "hashes.h"
+#include "brootWithBase.h"
+#include "brootWithRandPass.h"
+#include "console.h"
+#include "wordDialog.h"
+
+namespace {
+
+constexpr const char *kDictionaryFile = "basic_weak_passwords.txt";
+
+// Верхняя граница перебора: суммарно столько попыток делает Random и Mask.
+constexpr int kMaxAttempts = 1000;
+constexpr int kMaxRandomLength = 8;
+
+const char *kExitHint = "Чтобы программа работала, откройте в Word учебный документ "
+                        "с паролем и оставьте окно «Пароль» на экране.";
+
+void reportNotFound(const std::string &method) {
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Пароль не найден методом: " + method);
+}
+
+bf::doc::BaseResult tryDictionary(std::string &password) {
+    bf::printlnUtf8("1/3 Подбор по словарю слабых паролей...");
+
+    std::vector<std::string> dictionary;
+    std::string error;
+
+    const std::filesystem::path dictionaryPath = bf::findDataFile(kDictionaryFile);
+    if (dictionaryPath.empty()) {
+        bf::printlnUtf8("  Файл словаря не найден. Ожидался рядом с программой:");
+        bf::printlnUtf8("  " + bf::dataFileNearExe(kDictionaryFile).string());
+        return bf::doc::BaseResult::NotFound;
+    }
+    bf::printlnUtf8("  Словарь: " + dictionaryPath.string());
+
+    if (!bf::doc::loadDictionary(dictionaryPath.string(), dictionary, error)) {
+        bf::printlnUtf8("  Ошибка: " + error);
+        return bf::doc::BaseResult::NotFound;
+    }
+
+    bf::printlnUtf8("  Слов в словаре: " + std::to_string(dictionary.size()) +
+                    " (каждое проверяется во всех перестановках)");
+
+    const bf::doc::BaseResult result = bf::doc::tryBrootWithBase(dictionary, password);
+    if (result == bf::doc::BaseResult::Found) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Пароль найден по словарю: " + password);
+    } else {
+        reportNotFound("словарь");
+    }
+    return result;
+}
+
+bf::doc::RandResult tryRandom(std::string &password) {
+    bf::printlnUtf8("");
+    bf::printlnUtf8("2/3 Подбор случайных паролей...");
+
+    const std::vector<char> alphabet = {
+        'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+        'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+        'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+        'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+        '_', '-', '.', '!', '@', '#', '$', '%'};
+
+    bf::printlnUtf8("  Алфавит: " + std::to_string(alphabet.size()) +
+                    " символов, длина до " + std::to_string(kMaxRandomLength) +
+                    " символов, максимум " + std::to_string(kMaxAttempts) + " попыток");
+
+    const bf::doc::RandResult result =
+        bf::doc::brootWithUniqPswd(alphabet, kMaxRandomLength, kMaxAttempts, password);
+
+    if (result == bf::doc::RandResult::Found) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Пароль найден случайным перебором: " + password);
+    } else {
+        reportNotFound("случайный перебор");
+    }
+    return result;
+}
+
+bf::doc::MaskResult tryMask(const std::vector<std::string> &surnames,
+                            std::string &password)
+{
+    bf::printlnUtf8("");
+    bf::printlnUtf8("3/3 Подбор по маске «Фамилия + 4 цифры»...");
+
+    for (const std::string &surname : surnames) {
+        bf::printlnUtf8("  Фамилия: " + bf::doc::formatBase(surname));
+
+        const bf::doc::MaskResult result =
+            bf::doc::generateMaskedPassword(surname, password);
+
+        if (result == bf::doc::MaskResult::Found) {
+            bf::printlnUtf8("");
+            bf::printlnUtf8("Пароль найден по маске: " + password);
+            return result;
+        }
+
+        if (result == bf::doc::MaskResult::NoDialog) {
+            return result;
+        }
+    }
+
+    reportNotFound("маска");
+    return bf::doc::MaskResult::Exhausted;
+}
+
+// Выводит справку по режиму подбора по хэшу.
+void printHashHelp() {
+    bf::printlnUtf8("Использование:");
+    bf::printlnUtf8("  docBroot                       — подбор через окно Word (интерактивно)");
+    bf::printlnUtf8("  docBroot <файл.doc>            — подбор по хэшу из файла, только словарь");
+    bf::printlnUtf8("  docBroot --hash <файл.doc>     — то же самое");
+    bf::printlnUtf8("  docBroot --brute <файл.doc> [min] [max]");
+    bf::printlnUtf8("                                 — словарь + перебор a-z0-9 длины min..max");
+    bf::printlnUtf8("  docBroot --selftest            — самопроверка разбора (файл не нужен)");
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Поддерживаются .doc Word 97 (RC4/MD5) и Word 2000-2003 (RC4 CryptoAPI/SHA-1).");
+    bf::printlnUtf8("Word при этом не нужен: пароль проверяется по verifier'у из самого файла.");
+}
+
+// Подбор по хэшу из файла: быстро, без Word.
+int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int maxLength) {
+    bf::printlnUtf8("Файл: " + filePath);
+
+    bf::doc::hash::DocEncryption info;
+    std::string error;
+    if (!bf::doc::hash::readEncryption(filePath, info, error)) {
+        bf::printlnUtf8("Ошибка: " + error);
+        return 2;
+    }
+
+    bf::printlnUtf8(std::string("Тип шифрования: ") +
+                    (info.cipher == bf::doc::hash::Cipher::Rc4
+                         ? "RC4 (Word 97, MD5)"
+                         : "RC4 CryptoAPI (Word 2000-2003, SHA-1)"));
+
+    if (info.cipher == bf::doc::hash::Cipher::Rc4CryptoApi) {
+        bf::printlnUtf8("Длина ключа   : " + std::to_string(info.keyBits) + " бит");
+        if (!info.cspName.empty()) {
+            bf::printlnUtf8("Провайдер     : " + info.cspName);
+        }
+    }
+
+    std::vector<std::string> dictionary;
+    std::string dictionaryError;
+    const std::filesystem::path dictionaryPath = bf::findDataFile(kDictionaryFile);
+    if (!dictionaryPath.empty() &&
+        bf::doc::loadDictionary(dictionaryPath.string(), dictionary, dictionaryError)) {
+        bf::printlnUtf8("Словарь       : " + dictionaryPath.string() + " (" +
+                        std::to_string(dictionary.size()) + " слов)");
+    } else {
+        bf::printlnUtf8("Словарь не найден, проверяю только перебор.");
+    }
+
+    bf::doc::hash::BruteOptions options;
+    options.bruteForce = bruteForce;
+    options.minLength = minLength;
+    options.maxLength = maxLength;
+
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Ищу пароль...");
+
+    const bf::doc::hash::BruteResult result = bf::doc::hash::crack(info, dictionary, options);
+    bf::printlnUtf8("Проверено вариантов: " + std::to_string(result.attempts));
+
+    if (result.found) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Пароль найден: " + result.password);
+        return 0;
+    }
+
+    if (result.limitReached) {
+        bf::printlnUtf8("Перебор остановлен по лимиту попыток; пароль не найден.");
+        bf::printlnUtf8("Увеличьте диапазон: docBroot --brute <файл.doc> <min> <max>");
+    } else {
+        bf::printlnUtf8("Пароль не найден.");
+    }
+    return 10;
+}
+
+int runSelfTestMode() {
+    bool ok = bf::doc::hash::runSelfTest(std::cout);
+    ok = bf::crypto::runSelfTest(std::cout) && ok;
+    return ok ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    bf::initConsole();
+
+    bf::printlnUtf8("docBroot — подбор пароля к документу Word (.doc)");
+    bf::printlnUtf8("сборка: " + bf::buildStamp());
+    bf::printlnUtf8("Учебное задание, курс «Защита программ и данных».");
+    bf::printlnUtf8("");
+
+    // --- Режимы без окна Word: подбор по хэшу из файла ---------------------
+    const std::string firstArg = argc > 1 ? argv[1] : "";
+
+    if (firstArg == "--selftest") {
+        const int result = runSelfTestMode();
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (firstArg == "--help" || firstArg == "-h" || firstArg == "/?") {
+        printHashHelp();
+        bf::pauseBeforeExit();
+        return 0;
+    }
+
+    if (firstArg == "--brute") {
+        if (argc < 3) {
+            bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
+            bf::pauseBeforeExit();
+            return 1;
+        }
+        const int minLength = argc > 3 ? std::atoi(argv[3]) : 4;
+        const int maxLength = argc > 4 ? std::atoi(argv[4]) : 6;
+        const int result = runHashMode(argv[2], true, minLength, maxLength);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (firstArg == "--hash") {
+        if (argc < 3) {
+            bf::printlnUtf8("Не указан файл. Справка: docBroot --help");
+            bf::pauseBeforeExit();
+            return 1;
+        }
+        const int result = runHashMode(argv[2], false, 0, 0);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    if (!firstArg.empty() && firstArg[0] != '-') {
+        // Имя файла без ключа — сразу подбор по хэшу.
+        const int result = runHashMode(firstArg, false, 0, 0);
+        bf::pauseBeforeExit(true);
+        return result;
+    }
+
+    // Единая точка выхода: любой метод может сообщить, что диалог исчез.
+    const auto finish = [](int code) {
+        bf::pauseBeforeExit();
+        return code;
+    };
+
+    const auto dialogGone = [](const char *reason) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8(std::string("Перебор остановлен: ") + reason);
+        bf::printlnUtf8("Если пароль был верным, документ уже открылся в Word.");
+    };
+
+    if (!bf::doc::findPasswordDialog()) {
+        bf::printlnUtf8("Окно ввода пароля Word («Пароль») не найдено.");
+        bf::printlnUtf8(kExitHint);
+        return finish(1);
+    }
+
+    bf::printlnUtf8("Найдено окно запроса пароля Word. Начинаю перебор.");
+    bf::printlnUtf8("");
+
+    std::string password;
+
+    // --- 1. Словарь ---------------------------------------------------------
+    switch (tryDictionary(password)) {
+    case bf::doc::BaseResult::Found:
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Готово: пароль найден.");
+        return finish(0);
+    case bf::doc::BaseResult::NoDialog:
+    case bf::doc::BaseResult::NotFound:
+        dialogGone("окно ввода пароля закрылось во время перебора по словарю");
+        return finish(1);
+    }
+
+    // --- 2. Случайные пароли -----------------------------------------------
+    switch (tryRandom(password)) {
+    case bf::doc::RandResult::Found:
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Готово: пароль найден.");
+        return finish(0);
+    case bf::doc::RandResult::NoDialog:
+        dialogGone("окно ввода пароля закрылось во время случайного перебора");
+        return finish(1);
+    case bf::doc::RandResult::Exhausted:
+        break;
+    }
+
+    if (!bf::doc::findPasswordDialog()) {
+        dialogGone("окно ввода пароля закрылось");
+        return finish(1);
+    }
+
+    // --- 3. Маска «Фамилия + 4 цифры» --------------------------------------
+    const std::vector<std::string> surnames = {"Tugovikov", "Svetov"};
+    switch (tryMask(surnames, password)) {
+    case bf::doc::MaskResult::Found:
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Готово: пароль найден.");
+        return finish(0);
+    case bf::doc::MaskResult::NoDialog:
+        dialogGone("окно ввода пароля закрылось во время перебора по маске");
+        return finish(1);
+    case bf::doc::MaskResult::Exhausted:
+        break;
+    }
+
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Подобрать пароль к документу Word не удалось.");
+    bf::printlnUtf8("Проверьте, что документ открыт в Word и окно «Пароль» на экране.");
+    return finish(10);
+}
