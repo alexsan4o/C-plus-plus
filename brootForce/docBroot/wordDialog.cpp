@@ -76,6 +76,98 @@ bool hasPasswordEdit(HWND hWnd) {
 // ВАЖНО: кнопок может быть ДВЕ. На Windows Server 2003 / Word 2003 сообщение
 // «Указан неверный пароль…» содержит «Показать справку >>» и «OK» — проверка
 // «ровно одна кнопка» его пропускала, и программа считала, что ошибки нет.
+std::wstring toLowerWide(std::wstring text) {
+    for (wchar_t &ch : text) {
+        ch = static_cast<wchar_t>(towlower(ch));
+    }
+    return text;
+}
+
+// Путь к документу из текста сообщения Word.
+//
+// Word 2003 сам пишет его в сообщении: «Указан неверный пароль. Не удается открыть
+// документ. (C:\Рабочий стол\Зашифрован.doc)». Это самый надёжный источник пути:
+// документ ещё не открыт, поэтому его нет ни в модулях процесса, ни в заголовке окна,
+// а в списке недавних он может отсутствовать.
+//
+// Разбор без обращений к диску (поэтому проверяется в --selftest):
+//   1. ищем расширение документа;
+//   2. начало пути — либо сразу за разделителем, либо от шаблона «X:\» (диск + двоеточие),
+//      что спасает пути с пробелами («Рабочий стол») и текст перед ними.
+std::wstring extractDocumentPathFromText(const std::wstring &text) {
+    if (text.empty()) {
+        return std::wstring();
+    }
+
+    const std::wstring lower = toLowerWide(text);
+    const wchar_t *const kExtensions[] = {L".docx", L".docm", L".dotx", L".doc", L".rtf", L".dot"};
+
+    const auto isPathChar = [](wchar_t ch) {
+        switch (ch) {
+        case L'(':
+        case L')':
+        case L'<':
+        case L'>':
+        case L'"':
+        case L'\'':
+        case L'\n':
+        case L'\r':
+        case L'\t':
+        case L',':
+        case L';':
+        case L'*':
+        case L'|':
+            return false;
+        default:
+            return true;
+        }
+    };
+
+    for (const wchar_t *ext : kExtensions) {
+        const std::size_t extLength = wcslen(ext);
+
+        for (std::size_t pos = lower.find(ext); pos != std::wstring::npos;
+             pos = lower.find(ext, pos + 1)) {
+            const std::size_t end = pos + extLength;
+            if (end >= lower.size()) {
+                continue;
+            }
+            // За расширением не должно идти буквы или цифры: иначе «.doc» поймается
+            // внутри «.docx».
+            if (iswalnum(lower[end])) {
+                continue;
+            }
+
+            // Ближайший шаблон «X:\» перед расширением — начало пути.
+            std::size_t start = std::wstring::npos;
+            for (std::size_t i = pos; i + 2 < lower.size(); --i) {
+                if (lower[i + 1] == L':' && lower[i + 2] == L'\\' && iswalpha(lower[i])) {
+                    start = i;
+                    break;
+                }
+                if (i == 0) {
+                    break;
+                }
+            }
+
+            if (start == std::wstring::npos) {
+                // Шаблона нет — берём от разделителя (для относительных путей).
+                start = pos;
+                while (start > 0 && isPathChar(lower[start - 1])) {
+                    --start;
+                }
+            }
+
+            std::wstring path = text.substr(start, end - start);
+            if (!path.empty()) {
+                return path;
+            }
+        }
+    }
+
+    return std::wstring();
+}
+
 // Проверяемая отдельно (в --selftest) часть опознания окна-сообщения.
 bool messageBoxShapeLooksLikeError(const wchar_t *className, int buttonCount,
                                    bool hasInputField, bool visible) {
@@ -671,13 +763,6 @@ WordWindows wordWindows() {
     return state.windows;
 }
 
-std::wstring toLowerWide(std::wstring text) {
-    for (wchar_t &ch : text) {
-        ch = static_cast<wchar_t>(towlower(ch));
-    }
-    return text;
-}
-
 // Имя документа без каталога и расширения — для сравнения с заголовком окна Word.
 std::wstring documentBaseName(const std::wstring &path) {
     std::size_t start = path.find_last_of(L"\\/");
@@ -747,6 +832,9 @@ bool looksLikeWordDocument(const std::string &pathUtf8) {
 }
 
 void rememberPasswordDialog() {
+    // Путь, найденный ранее (например, из сообщения Word об ошибке), сохраняем:
+    // вызывающий код может звать функцию повторно, уже когда документ закрыт.
+    const std::wstring known = g_documentPath;
     g_documentPath.clear();
     g_haveDocumentPath = false;
 
@@ -796,6 +884,22 @@ void rememberPasswordDialog() {
     const std::wstring recent = lastRecentDocument();
     if (!recent.empty()) {
         g_documentPath = recent;
+        g_haveDocumentPath = true;
+        return;
+    }
+
+    // 4. Путь из сообщения Word об ошибке («Не удается открыть документ.
+    //    (C:\...\Зашифрован.doc)»): Word пишет его сам, когда документ не открылся.
+    const std::wstring fromError = extractDocumentPathFromText(g_lastErrorText);
+    if (!fromError.empty()) {
+        g_documentPath = fromError;
+        g_haveDocumentPath = true;
+        return;
+    }
+
+    // 5. Ничего нового не нашли — оставляем то, что знали раньше.
+    if (!known.empty()) {
+        g_documentPath = known;
         g_haveDocumentPath = true;
     }
 }
@@ -870,6 +974,14 @@ TryResult tryPassword(const std::string &password) {
             const std::wstring text = messageBoxText(hError);
             if (!text.empty()) {
                 g_lastErrorText = text;
+                // Word сам пишет путь к документу в сообщении об ошибке — берём его,
+                // если другими способами путь определить не удалось.
+                if (g_documentPath.empty()) {
+                    const std::wstring fromText = extractDocumentPathFromText(text);
+                    if (!fromText.empty()) {
+                        g_documentPath = fromText;
+                    }
+                }
             }
             closeErrorBoxAndWait(hError);
             return TryResult::Wrong;
@@ -958,6 +1070,23 @@ bool runWindowSelfTest(std::ostream &out) {
           messageBoxShapeLooksLikeError(L"#32770", 7, false, true), false);
     check("главное окно Word (класс OpusApp) — НЕ окно-сообщение",
           messageBoxShapeLooksLikeError(L"OpusApp", 2, false, true), false);
+
+    // Путь из сообщения Word — реальная строка с VM (Windows Server 2003, Word 2003).
+    const std::wstring wordError =
+        L"Microsoft Office Word Указан неверный пароль. Не удается открыть документ. "
+        L"(C:\\Documents and Settings\\Администратор\\Рабочий стол\\Зашифрован.doc)";
+    const std::wstring parsed = extractDocumentPathFromText(wordError);
+    check("путь из сообщения Word (с пробелами и кириллицей)",
+          parsed == L"C:\\Documents and Settings\\Администратор\\Рабочий стол\\Зашифрован.doc",
+          true);
+
+    check("путь из сообщения без каталога",
+          extractDocumentPathFromText(L"Не удается открыть документ. (D:\\лаб1.doc)") ==
+              L"D:\\лаб1.doc",
+          true);
+
+    check("в тексте нет документа — пути нет",
+          extractDocumentPathFromText(L"Слишком много неверных паролей.").empty(), true);
 
     out << (ok ? "Самопроверка решения «пароль принят» пройдена.\n"
                : "Самопроверка решения «пароль принят» НЕ пройдена.\n");
