@@ -372,65 +372,70 @@ int main(int argc, char **argv) {
     };
 
     // --- Шаг 0: подбор по хэшу из файла --------------------------------------
-    // Делаем это ПЕРВЫМ: проверка идёт по verifier'у внутри самого .doc, Word не нужен,
-    // окна не участвуют — и никакие выходки Word (закрытие диалога после первого
-    // пароля, сообщения об ошибке, счётчик попыток) не мешают. Если пароль лежит в
-    // словаре, он находится за миллисекунды ещё до всякой работы с окнами.
-    {
-        bf::doc::rememberPasswordDialog();
-        const std::string candidateDocument = bf::doc::rememberedDocumentPath();
-        if (!candidateDocument.empty()) {
-            bf::printlnUtf8("Документ: " + candidateDocument);
-            bf::printlnUtf8("");
-            bf::printlnUtf8("0/3 Быстрая проверка по хэшу из файла (Word не нужен)...");
-            const int hashResult = runHashMode(candidateDocument, false, 0, 0);
-            if (hashResult == 0) {
-                return finish(0); // пароль найден по хэшу
-            }
-            bf::printlnUtf8("");
-            bf::printlnUtf8("По хэшу не нашлось — перехожу к подбору через окно Word.");
-            bf::printlnUtf8("");
-        }
-    }
-
-    // Путь к документу запоминаем СРАЗУ, пока диалог «Пароль» на экране: потом Word
-    // может закрыть диалог и документ, и восстанавливать связь будет нечем.
-    // Раньше rememberPasswordDialog() вызывался только когда окна уже не было — то есть
-    // в тот момент, когда документа в памяти Word тоже нет. На VM из-за этого нечего
-    // было переоткрывать, и программа обрывала перебор после первого же пароля.
+    //
+    // Это ОСНОВНОЙ путь, а не проверка «на всякий случай». На Windows Server 2003
+    // Word закрывает документ после первого же неверного пароля (в логе видно
+    // «окно ввода пароля закрылось после ввода» на первой попытке), и перебор через
+    // окно упирается в поведение Word: на втором пароле документ уже закрыт, а
+    // открыть его заново Word отказывается.
+    //
+    // Проверка по хэшу читает verifier прямо из .doc: Word не нужен, окна не участвуют.
+    // Поэтому словарь и перебор по маске делаем ЗДЕСЬ, а окно Word остаётся запасным
+    // путём для случаев, когда в файле нет проверочного хэша (XOR-обфускация).
     bf::doc::rememberPasswordDialog();
-    if (bf::doc::rememberedDocumentPath().empty()) {
-        bf::printlnUtf8("Документ не определён — переоткрыть его после закрытия окна не получится.");
+    const std::string document = bf::doc::rememberedDocumentPath();
+
+    if (!document.empty()) {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Подбор по хэшу из файла (Word не нужен):");
+        bf::printlnUtf8("  " + document);
+
+        bf::doc::hash::DocEncryption info;
+        std::string hashError;
+        if (bf::doc::hash::readEncryption(document, info, hashError)) {
+            bf::printlnUtf8("  шифрование: " +
+                            std::string(info.cipher == bf::doc::hash::Cipher::Rc4
+                                            ? "RC4 (Word 97, MD5)"
+                                            : "RC4 CryptoAPI (Word 2000-2003, SHA-1)") +
+                            (info.cipher == bf::doc::hash::Cipher::Rc4CryptoApi
+                                 ? ", ключ " + std::to_string(info.keyBits) + " бит"
+                                 : ""));
+
+            // 0/3 — словарь и перестановки, 1/3 — маска «Фамилия + 4 цифры»,
+            // 2/3 — перебор по алфавиту. Всё это считается по хэшу, то есть быстро:
+            // проверка одного пароля — это SHA-1/RC4, а не работа с окном Word.
+            const int hashResult = runHashMode(document, true, 1, 6);
+            if (hashResult == 0) {
+                return finish(0);
+            }
+
+            bf::printlnUtf8("");
+            bf::printlnUtf8("По хэшу пароль не найден.");
+        } else {
+            bf::printlnUtf8("  по хэшу подобрать нельзя: " + hashError);
+        }
+
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Если Word оставил окно «Пароль» на экране — продолжаю через него.");
+    } else {
+        bf::printlnUtf8("Документ не определён, подбор по хэшу невозможен.");
         bf::printlnUtf8("Что проверено:");
         bf::printlnUtf8(bf::doc::describeDocumentSearch());
-        bf::printlnUtf8("Если окно «Пароль» закрывается после первой попытки, запустите заново то, что");
-        bf::printlnUtf8("уже умеет подбирать без Word (быстро и без окон):");
-        bf::printlnUtf8("  docBroot \"путь\\к\\документу.doc\"");
-    } else {
-        bf::printlnUtf8("Документ для переоткрытия: " + bf::doc::rememberedDocumentPath());
+        bf::printlnUtf8("Запустите с путём к файлу: docBroot \"C:\\путь\\к\\документу.doc\"");
     }
 
+    // --- Запасной путь: перебор через окно Word ------------------------------
+    // Сюда попадаем, только если по хэшу подобрать не удалось (например, документ
+    // защищён XOR-обфускацией — проверочного хэша в файле нет).
     if (!bf::doc::findPasswordDialog()) {
-        // Диалога нет — возможно, Word уже закрыл документ после неудачной попытки.
-        // Пробуем открыть документ заново: без этого перебирать просто некуда.
-        const std::string document = bf::doc::rememberedDocumentPath();
-        if (document.empty()) {
-            bf::printlnUtf8("Окно ввода пароля Word («Пароль») не найдено.");
-            bf::printlnUtf8(kExitHint);
-            return finish(1);
-        }
-
-        bf::printlnUtf8("Окно ввода пароля не найдено. Открываю документ заново:");
-        bf::printlnUtf8("  " + document);
-        if (bf::doc::reopenPasswordDialog() == nullptr) {
-            bf::printlnUtf8("Открыть документ заново не удалось.");
-            bf::printlnUtf8(kExitHint);
-            return finish(1);
-        }
-        bf::printlnUtf8("Документ открыт, окно «Пароль» на экране.");
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Окно «Пароль» не найдено — перебор через Word невозможен.");
+        bf::printlnUtf8(kExitHint);
+        return finish(1);
     }
 
-    bf::printlnUtf8("Найдено окно запроса пароля Word. Начинаю перебор.");
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Найдено окно запроса пароля Word. Начинаю перебор (медленно, через окно).");
     bf::printlnUtf8("");
 
     std::string password;
