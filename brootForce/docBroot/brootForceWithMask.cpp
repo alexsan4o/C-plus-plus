@@ -64,6 +64,7 @@ MaskResult generateMaskedPassword(const std::string &rawSurname,
         }
 
         const TryResult result = tryPassword(password);
+        logAttempt(static_cast<std::size_t>(attempt) + 1, password, result);
         if (result == TryResult::Accepted) {
             foundPassword = password;
             return MaskResult::Found;
