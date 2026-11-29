@@ -36,6 +36,10 @@ namespace {
 
 constexpr const char *kDictionaryFile = "basic_weak_passwords.txt";
 
+// Фамилии для маски «Фамилия + 4 цифры». В лабораторной пароль строится из фамилии
+// студента, поэтому список задан здесь: добавьте свою — подбор учтёт её сразу.
+const std::vector<std::string> kMaskSurnames = {"Tugovikov", "Svetov", "Иванов", "Петров"};
+
 // Верхняя граница перебора: суммарно столько попыток делает Random и Mask.
 // Через окно Word одна попытка занимает 0,3-1 с (ввод, ответ Word, закрытие сообщения),
 // поэтому 1000 попыток — это часы. Ограничиваем этап и по числу, и по времени.
@@ -144,21 +148,25 @@ bf::doc::MaskResult tryMask(const std::vector<std::string> &surnames,
 // Выводит справку по режиму подбора по хэшу.
 void printHashHelp() {
     bf::printlnUtf8("Использование:");
-    bf::printlnUtf8("  docBroot                       — сначала хэш из файла, затем окно Word");
-    bf::printlnUtf8("  docBroot <файл.doc>            — подбор по хэшу из файла, только словарь");
+    bf::printlnUtf8("  docBroot                       — все методы подряд по хэшу из файла");
+    bf::printlnUtf8("                                 (документ определяется сам)");
+    bf::printlnUtf8("  docBroot <файл.doc>            — то же самое для указанного файла");
     bf::printlnUtf8("  docBroot --hash <файл.doc>     — то же самое");
     bf::printlnUtf8("  docBroot --brute <файл.doc> [min] [max]");
-    bf::printlnUtf8("                                 — словарь + перебор a-z0-9 длины min..max");
+    bf::printlnUtf8("                                 — только перебор a-z0-9 длины min..max");
     bf::printlnUtf8("  docBroot --selftest            — самопроверка разбора (файл не нужен)");
     bf::printlnUtf8("  docBroot --encoding            — показать, как программа видит русский текст");
     bf::printlnUtf8("");
     bf::printlnUtf8("Поддерживаются .doc Word 97 (RC4/MD5) и Word 2000-2003 (RC4 CryptoAPI/SHA-1).");
     bf::printlnUtf8("Word при этом не нужен: пароль проверяется по verifier'у из самого файла.");
     bf::printlnUtf8("");
-    bf::printlnUtf8("Порядок в режиме по умолчанию: 0) подбор по хэшу из файла (быстро, без Word),");
-    bf::printlnUtf8("1-3) если не нашлось — перебор через окно Word (словарь, случайные, маска).");
-    bf::printlnUtf8("Word закрывает документ после первого неверного пароля, поэтому начинать с");
-    bf::printlnUtf8("файла надёжнее: там ограничений Word нет.");
+    bf::printlnUtf8("Режим по умолчанию объединяет все методы в один прогон по хэшу из файла:");
+    bf::printlnUtf8("  1) словарь слабых паролей и все перестановки букв в словах;");
+    bf::printlnUtf8("  2) маска «Фамилия + 4 цифры» (список фамилий в kMaskSurnames);");
+    bf::printlnUtf8("  3) перебор по алфавиту a-z0-9, длина 1..6.");
+    bf::printlnUtf8("Word при этом не нужен: проверка идёт по verifier'у внутри .doc.");
+    bf::printlnUtf8("Если проверочного хэша в файле нет (XOR-обфускация), программа предложит");
+    bf::printlnUtf8("перебор через окно Word.");
 }
 
 // Подбор по хэшу из файла: быстро, без Word.
@@ -195,43 +203,21 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
         bf::printlnUtf8("Словарь не найден, проверяю только перебор.");
     }
 
-    // --- Маска «Фамилия + 4 цифры» по хэшу --------------------------------
-    // Именно этот шаблон задан в лабораторной. По хэшу он считается за секунды
-    // (20 000 вариантов), через окно Word — часы, поэтому пробуем здесь и всегда.
-    {
-        bf::printlnUtf8("");
-        bf::printlnUtf8("Маска «Фамилия + 4 цифры» (по хэшу)...");
-
-        const std::vector<std::string> surnames = {"Tugovikov", "Svetov", "Иванов", "Петров"};
-        std::uint64_t maskAttempts = 0;
-
-        for (const std::string &surname : surnames) {
-            const std::string base = bf::doc::formatBase(surname);
-            for (int number = 0; number <= 9999; ++number) {
-                char digits[5] = {};
-                std::snprintf(digits, sizeof(digits), "%04d", number);
-                const std::string candidate = base + digits;
-                ++maskAttempts;
-
-                if (bf::doc::hash::verifyPassword(info, candidate)) {
-                    bf::printlnUtf8("");
-                    bf::printlnUtf8("Пароль найден по маске: " + candidate);
-                    bf::printlnUtf8("Проверено вариантов: " + std::to_string(maskAttempts));
-                    return 0;
-                }
-            }
-        }
-
-        bf::printlnUtf8("  проверено " + std::to_string(maskAttempts) + " вариантов — не подошло");
-    }
-
+    // Единый прогон: словарь с перестановками -> маска «Фамилия + 4 цифры» ->
+    // перебор по алфавиту. Все три метода считаются по хэшу из файла, поэтому идут
+    // подряд в одном вызове, а не отдельными командами.
     bf::doc::hash::BruteOptions options;
+    options.permutations = true;
+    options.mask = !bruteForce; // в режиме чистого перебора маска не нужна
+    options.surnames = kMaskSurnames;
     options.bruteForce = bruteForce;
     options.minLength = minLength;
     options.maxLength = maxLength;
 
     bf::printlnUtf8("");
-    bf::printlnUtf8("Ищу пароль...");
+    bf::printlnUtf8("Порядок: словарь с перестановками -> маска «Фамилия + 4 цифры» -> перебор");
+    bf::printlnUtf8("(1..8 символов). Всё проверяется по хэшу из файла, Word не нужен.");
+    bf::printlnUtf8("");
 
     const bf::doc::hash::BruteResult result = bf::doc::hash::crack(info, dictionary, options);
     bf::printlnUtf8("Проверено вариантов: " + std::to_string(result.attempts));

@@ -6,6 +6,7 @@
 #include "docPasswordHash.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <ostream>
@@ -386,6 +387,114 @@ BruteResult bruteForce(const DocEncryption &info,
 
 } // namespace
 
+// Приводит фамилию к виду «Tugovikov» / «Иванов»: первая буква заглавная,
+// остальные строчные. Работает с ASCII и с UTF-8-кириллицей (буквы не ломаются,
+// потому что трогаем только ASCII-диапазон).
+std::string formatMaskBase(const std::string &rawSurname) {
+    std::string result;
+    for (const char ch : rawSurname) {
+        if (ch == ' ' || ch == '\t') {
+            continue;
+        }
+        result.push_back(ch);
+    }
+    if (result.empty()) {
+        return result;
+    }
+    if (result.front() >= 'a' && result.front() <= 'z') {
+        result.front() = static_cast<char>(result.front() - 'a' + 'A');
+    }
+    for (std::size_t i = 1; i < result.size(); ++i) {
+        if (result[i] >= 'A' && result[i] <= 'Z') {
+            result[i] = static_cast<char>(result[i] - 'A' + 'a');
+        }
+    }
+    return result;
+}
+
+// Этап маски «Фамилия + 4 цифры»: <Фамилия>0000..9999.
+// Считается по хэшу, поэтому 10 000 вариантов на фамилию — это доли секунды.
+BruteResult maskedPasswords(const DocEncryption &info,
+                            const BruteOptions &options,
+                            std::uint64_t &attempts)
+{
+    BruteResult result;
+
+    for (const std::string &surname : options.surnames) {
+        const std::string base = formatMaskBase(surname);
+        if (base.empty()) {
+            continue;
+        }
+
+        for (int number = 0; number <= 9999; ++number) {
+            char digits[5] = {};
+            std::snprintf(digits, sizeof(digits), "%04d", number);
+            const std::string candidate = base + digits;
+
+            if (tryCandidate(info, candidate, result.password, attempts)) {
+                result.found = true;
+                return result;
+            }
+            if (attempts >= options.maxAttempts) {
+                result.limitReached = true;
+                return result;
+            }
+        }
+    }
+
+    return result;
+}
+
+// Словарь: каждое слово как есть, затем все перестановки его букв
+// (для слова из 8 символов это 40320 вариантов — быстро, потому что по хэшу).
+BruteResult dictionaryFirst(const DocEncryption &info,
+                            const std::vector<std::string> &dictionary,
+                            const BruteOptions &options,
+                            std::uint64_t &attempts)
+{
+    BruteResult result;
+
+    for (const std::string &word : dictionary) {
+        if (tryCandidate(info, word, result.password, attempts)) {
+            result.found = true;
+            return result;
+        }
+        if (attempts >= options.maxAttempts) {
+            result.limitReached = true;
+            return result;
+        }
+
+        if (!options.permutations || word.size() < 2 || word.size() > 8) {
+            continue;
+        }
+
+        std::string candidate = word;
+        std::sort(candidate.begin(), candidate.end());
+        std::size_t permutations = 0;
+        do {
+            if (++permutations > 10000) {
+                break; // предохранитель: 10 000 перестановок на слово
+            }
+            if (candidate == word) {
+                continue; // само слово уже проверено
+            }
+            if (tryCandidate(info, candidate, result.password, attempts)) {
+                result.found = true;
+                return result;
+            }
+            if (attempts >= options.maxAttempts) {
+                result.limitReached = true;
+                return result;
+            }
+        } while (std::next_permutation(candidate.begin(), candidate.end()));
+    }
+
+    return result;
+}
+
+// Единый прогон всех методов: словарь -> маска -> обычный перебор.
+// Любой этап можно отключить через BruteOptions, поэтому этим же вызовом
+// пользуются отдельные режимы командной строки.
 BruteResult crack(const DocEncryption &info,
                   const std::vector<std::string> &dictionary,
                   const BruteOptions &options)
@@ -393,18 +502,37 @@ BruteResult crack(const DocEncryption &info,
     BruteResult result;
     std::uint64_t attempts = 0;
 
-    for (const std::string &word : dictionary) {
-        if (tryCandidate(info, word, result.password, attempts)) {
-            result.found = true;
-            result.attempts = attempts;
-            return result;
+    // --- 1. Словарь -------------------------------------------------------
+    if (!dictionary.empty()) {
+        BruteResult byDictionary = dictionaryFirst(info, dictionary, options, attempts);
+        if (byDictionary.found) {
+            byDictionary.attempts = attempts;
+            return byDictionary;
+        }
+        if (byDictionary.limitReached) {
+            byDictionary.attempts = attempts;
+            return byDictionary;
         }
     }
 
+    // --- 2. Маска «Фамилия + 4 цифры» -------------------------------------
+    if (options.mask && !options.surnames.empty()) {
+        BruteResult byMask = maskedPasswords(info, options, attempts);
+        if (byMask.found) {
+            byMask.attempts = attempts;
+            return byMask;
+        }
+        if (byMask.limitReached) {
+            byMask.attempts = attempts;
+            return byMask;
+        }
+    }
+
+    // --- 3. Перебор по алфавиту -------------------------------------------
     if (options.bruteForce) {
-        BruteResult brute = bruteForce(info, options, attempts);
-        brute.attempts = attempts;
-        return brute;
+        BruteResult byBrute = bruteForce(info, options, attempts);
+        byBrute.attempts = attempts;
+        return byBrute;
     }
 
     result.attempts = attempts;
@@ -412,6 +540,29 @@ BruteResult crack(const DocEncryption &info,
 }
 
 // ---------------------------------------------------------------- самопроверка
+
+// Проверка этапа маски: форматирование фамилии и формат пароля.
+bool maskSelfTest(std::ostream &out) {
+    bool ok = true;
+    const auto check = [&ok, &out](const char *name, bool got, bool expected) {
+        ok = ok && got == expected;
+        out << (got == expected ? "[ OK ]   " : "[ FAIL ] ") << name << '\n';
+    };
+
+    check("фамилия приводится к виду Tugovikov",
+          formatMaskBase("tugovikov") == "Tugovikov", true);
+    check("фамилия TUGOVIKOV приводится к Tugovikov",
+          formatMaskBase("TUGOVIKOV") == "Tugovikov", true);
+    check("кириллическая фамилия не ломается", formatMaskBase("иванов") == "иванов", true);
+
+    // Формат пароля: <Фамилия><0000..9999>
+    char digits[5] = {};
+    std::snprintf(digits, sizeof(digits), "%04d", 2022);
+    check("пароль по маске: Tugovikov2022",
+          formatMaskBase("tugovikov") + digits == "Tugovikov2022", true);
+
+    return ok;
+}
 
 bool runSelfTest(std::ostream &out) {
     bool ok = true;
@@ -438,6 +589,7 @@ bool runSelfTest(std::ostream &out) {
 
     out << (ok ? "Самопроверка проверки хэша .doc пройдена.\n"
                : "Самопроверка проверки хэша .doc НЕ пройдена.\n");
+    ok = maskSelfTest(out) && ok;
     return ok;
 }
 
