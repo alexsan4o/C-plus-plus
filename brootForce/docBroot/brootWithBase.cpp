@@ -115,10 +115,17 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
 
                 const TryResult result = tryPassword(candidate);
                 logAttempt(attempts, candidate, result);
-                if (attempts <= 3 && !lastErrorText().empty()) {
+                if (attempts <= 3) {
                     // Первые попытки печатаем с ответом Word даже без --verbose:
                     // по нему видно, доходит ли ввод до диалога.
-                    printlnUtf8("  ответ Word: " + lastErrorText());
+                    if (!lastErrorText().empty()) {
+                        printlnUtf8("  ответ Word: " + lastErrorText());
+                    } else if (result != TryResult::Wrong) {
+                        // Ответ не опознан — показываем, какие окна Word вообще видны.
+                        printlnUtf8("  окна Word после попытки:");
+                        const std::string dialogs = describeWordDialogs();
+                        printlnUtf8(dialogs.empty() ? "    (ни одного не видно)" : dialogs);
+                    }
                 }
                 if (result == TryResult::Accepted) {
                     foundPassword = candidate;
