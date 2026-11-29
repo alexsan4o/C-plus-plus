@@ -183,20 +183,52 @@ std::wstring extractDocumentPathFromText(const std::wstring &text) {
 }
 
 // Проверяемая отдельно (в --selftest) часть опознания окна-сообщения.
-bool messageBoxShapeLooksLikeError(const wchar_t *className, int buttonCount,
-                                   bool hasInputField, bool visible) {
+// Окно-сообщение Word.
+//
+// Правило выведено по фактической диагностике с Windows Server 2003 / Word 2003:
+//     класс=#32770 заголовок="Microsoft Office Word" кнопок=3 поле=да видно=да
+// То есть у сообщения ТРИ кнопки («Показать справку >>», «OK» и скрытая) и ЕСТЬ поле
+// ввода — поэтому прежние проверки «ровно одна кнопка» и «нет поля ввода» его
+// отбрасывали, и программа не видела ответ Word вообще.
+//
+// Надёжный признак — заголовок: сообщение Word всегда озаглавлено его именем
+// («Microsoft Word», «Microsoft Office Word»), а диалог запроса пароля — «Пароль».
+bool messageBoxShapeLooksLikeError(const wchar_t *className, const wchar_t *title,
+                                   int buttonCount, bool visible) {
     if (className == nullptr || lstrcmpiW(className, L"#32770") != 0) {
         return false;
     }
-    // Скрытое окно тоже ответ: Word может показать сообщение за другим окном.
-    // Видимость проверяет вызывающий код (IsWindow), а не эта функция.
-    (void)visible;
-    if (hasInputField) {
-        return false; // диалог «Пароль» или поле «Введите вопрос»
+    (void)visible; // скрытое окно тоже ответ: Word может показать его за другим окном
+
+    if (title == nullptr || title[0] == L'\0') {
+        return false;
     }
-    // Кнопок от одной до шести: у сообщения Word это OK (иногда ещё «Показать
-    // справку >>»). Больше — это уже диалог выбора файла или свойств, не сообщение.
-    return buttonCount >= 1 && buttonCount <= 6;
+    if (lstrcmpiW(title, L"Пароль") == 0) {
+        return false; // это сам диалог запроса пароля
+    }
+
+    // Заголовок содержит имя Word — это сообщение Word (версии и языки дают разные
+    // варианты: «Microsoft Word», «Microsoft Office Word», просто «Word»).
+    const std::wstring lowerTitle = toLowerWide(title);
+    if (lowerTitle.find(L"word") != std::wstring::npos) {
+        return buttonCount >= 1;
+    }
+
+    // Запасной вариант: сообщение о пароле по-русски («Неверный пароль»).
+    return lowerTitle.find(L"пароль") != std::wstring::npos && buttonCount >= 1;
+}
+
+// Мягкое правило: любой диалог #32770, кроме диалога «Пароль». Нужно как запасной
+// вариант, если заголовок не содержит имени Word (другая локализация).
+bool messageBoxLooksLikeError(const wchar_t *className, const wchar_t *title,
+                              int buttonCount) {
+    if (className == nullptr || lstrcmpiW(className, L"#32770") != 0) {
+        return false;
+    }
+    if (title != nullptr && lstrcmpiW(title, L"Пароль") == 0) {
+        return false;
+    }
+    return buttonCount >= 1;
 }
 
 // Кнопки и поля ввода в окне — считаются один раз, для диагностики и решения.
@@ -243,19 +275,20 @@ DialogContent inspectDialog(HWND hWnd) {
     return content;
 }
 
-bool isMessageBoxWindow(HWND hWnd) {
+bool isMessageBoxWindow(HWND hWnd, bool strict) {
     if (!hWnd || !IsWindow(hWnd)) {
         return false;
     }
 
     const DialogContent content = inspectDialog(hWnd);
-    if (!messageBoxShapeLooksLikeError(content.className.c_str(), content.buttons,
-                                       content.hasEdit, IsWindowVisible(hWnd) != FALSE)) {
-        return false;
-    }
+    const bool visible = IsWindowVisible(hWnd) != FALSE;
 
-    // Диалог «Пароль» ищем по имени — на случай нестандартного окна Word.
-    return lstrcmpiW(content.title.c_str(), L"Пароль") != 0;
+    if (strict) {
+        return messageBoxShapeLooksLikeError(content.className.c_str(), content.title.c_str(),
+                                             content.buttons, visible);
+    }
+    return messageBoxLooksLikeError(content.className.c_str(), content.title.c_str(),
+                                    content.buttons);
 }
 
 // PID первого найденного WINWORD.EXE (через Toolhelp, без psapi).
@@ -314,6 +347,7 @@ struct MessageBoxSearch {
     HWND owner = nullptr;
     bool requireOwner = false;
     DWORD processId = 0;
+    bool strict = true;
     HWND found = nullptr;
 };
 
@@ -325,7 +359,7 @@ struct MessageBoxSearch {
 BOOL CALLBACK collectMessageBox(HWND hWnd, LPARAM param) {
     auto *state = reinterpret_cast<MessageBoxSearch *>(param);
 
-    if (!IsWindow(hWnd) || !isMessageBoxWindow(hWnd)) {
+    if (!IsWindow(hWnd) || !isMessageBoxWindow(hWnd, state->strict)) {
         return TRUE;
     }
 
@@ -347,71 +381,92 @@ BOOL CALLBACK collectMessageBox(HWND hWnd, LPARAM param) {
 
 // Сообщение Word, относящееся к текущей попытке. Поиск идёт по окнам всех процессов
 // Word, без привязки к владельцу.
-HWND findErrorBox(HWND passwordDialog = nullptr) {
-    DWORD pid = 0;
-    if (passwordDialog != nullptr && IsWindow(passwordDialog)) {
-        GetWindowThreadProcessId(passwordDialog, &pid);
-    }
-    if (pid == 0) {
-        pid = firstWordProcessId();
+// Поиск среди ВСЕХ окон верхнего уровня: фильтр по процессу Word делается в callback.
+struct AnyMessageBoxSearch {
+    bool strict = true;
+    HWND found = nullptr;
+};
+
+BOOL CALLBACK collectAnyMessageBox(HWND hWnd, LPARAM param) {
+    auto *state = reinterpret_cast<AnyMessageBoxSearch *>(param);
+
+    if (!IsWindow(hWnd) || !isMessageBoxWindow(hWnd, state->strict)) {
+        return TRUE;
     }
 
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hWnd, &pid);
+    if (pid == 0 || !isWordProcess(pid)) {
+        return TRUE;
+    }
+
+    state->found = hWnd;
+    return FALSE;
+}
+
+HWND findErrorMessageBox(bool strict) {
+    // 1. Окна того же процесса Word — самый точный вариант.
+    const DWORD pid = firstWordProcessId();
     if (pid != 0) {
         MessageBoxSearch byProcess;
         byProcess.processId = pid;
+        byProcess.strict = strict;
         EnumWindows(collectMessageBox, reinterpret_cast<LPARAM>(&byProcess));
         if (byProcess.found) {
             return byProcess.found;
         }
     }
 
-    // Запасной вариант: ищем по всем окнам верхнего уровня, но только среди окон,
-    // принадлежащих WINWORD.EXE (проверка по имени процесса — через Toolhelp).
-    MessageBoxSearch anywhere;
-    EnumWindows(collectMessageBox, reinterpret_cast<LPARAM>(&anywhere));
-    if (anywhere.found) {
-        DWORD foundPid = 0;
-        GetWindowThreadProcessId(anywhere.found, &foundPid);
-        if (foundPid != 0 && isWordProcess(foundPid)) {
-            return anywhere.found;
-        }
-    }
+    // 2. Любой диалог нужного вида, но обязательно принадлежащий WINWORD.EXE.
+    AnyMessageBoxSearch any;
+    any.strict = strict;
+    EnumWindows(collectAnyMessageBox, reinterpret_cast<LPARAM>(&any));
+    return any.found;
+}
 
-    return nullptr;
+HWND findErrorBox(HWND passwordDialog = nullptr) {
+    (void)passwordDialog;
+    // Сначала строгое правило (заголовок с именем Word), затем мягкое.
+    if (HWND hError = findErrorMessageBox(true)) {
+        return hError;
+    }
+    return findErrorMessageBox(false);
 }
 
 // Закрывает сообщение Word. Если кнопка не найдена (диалог без кнопок, «зависшее»
 // окно), окно закрывается принудительно: иначе оно останется на экране и будет
 // приниматься за новую ошибку при каждой следующей попытке.
 void closeErrorBox(HWND hErrorBox) {
-    // 1. Кнопка подтверждения по ID (в сообщениях Word это IDOK; у кнопки
-    //    «Показать справку >>» другой ID — IDHELP, поэтому её не нажмём).
-    if (HWND hOk = GetDlgItem(hErrorBox, IDOK)) {
-        SendMessageW(hOk, BM_CLICK, 0, 0);
-        return;
+    // ВАЖНО: сообщение модально, и поток Word занят его циклом. SendMessage в такой
+    // ситуации уходит в очередь и может зависнуть, поэтому кнопки нажимаем только
+    // через PostMessage (асинхронно, без ожидания ответа).
+    //
+    // 1. Кнопка подтверждения по ID: у кнопки «Показать справку >>» другой ID.
+    HWND hOk = GetDlgItem(hErrorBox, IDOK);
+
+    // 2. Если ID не тот — ищем по тексту («OK», «&OK», «ОК»).
+    for (const wchar_t *caption : {L"OK", L"&OK", L"ОК", L"&ОК"}) {
+        if (hOk) {
+            break;
+        }
+        hOk = FindWindowExW(hErrorBox, nullptr, L"Button", caption);
     }
 
-    // 2. По тексту: в разных версиях Word это «OK», «&OK», «ОК» (кириллица).
-    for (const wchar_t *caption : {L"OK", L"&OK", L"ОК", L"&ОК"}) {
-        if (HWND hOk = FindWindowExW(hErrorBox, nullptr, L"Button", caption)) {
-            SendMessageW(hOk, BM_CLICK, 0, 0);
-            return;
+    // 3. Последняя кнопка в окне (кнопка справки, если есть, идёт первой).
+    if (!hOk) {
+        HWND child = nullptr;
+        while (HWND next = FindWindowExW(hErrorBox, child, L"Button", nullptr)) {
+            hOk = next;
+            child = next;
         }
     }
 
-    // 3. Последняя кнопка в окне (кнопка справки, если она есть, идёт первой).
-    HWND last = nullptr;
-    HWND child = nullptr;
-    while ((child = FindWindowExW(hErrorBox, child, L"Button", nullptr)) != nullptr) {
-        last = child;
-    }
-    if (last) {
-        SendMessageW(last, BM_CLICK, 0, 0);
-        return;
+    if (hOk) {
+        PostMessageW(hOk, BM_CLICK, 0, 0);
     }
 
-    // 4. Сообщение без кнопок («зависшее»): закрываем принудительно, иначе оно
-    //    останется на экране и будет принято за ошибку следующей попытки.
+    // 4. Дополнительно закрываем само окно: если кнопка не сработала (или её нет),
+    //    иначе сообщение останется на экране и заблокирует следующие попытки.
     PostMessageW(hErrorBox, WM_CLOSE, 0, 0);
 }
 
@@ -1179,20 +1234,28 @@ bool runWindowSelfTest(std::ostream &out) {
     check("имя документа без каталога и расширения",
           documentBaseName(L"C:\\dir\\лаба.DOC") == L"лаба", true);
 
-    // Окно ошибки Word 2003: «Показать справку >>» + «OK». Оно обязано опознаваться,
-    // иначе сообщение висит на экране, а программа не видит ответа Word.
-    check("сообщение Word 2003 с двумя кнопками — это окно-сообщение",
-          messageBoxShapeLooksLikeError(L"#32770", 2, false, true), true);
+    // Ровно то окно, что показала диагностика на VM (Windows Server 2003, Word 2003):
+    // класс=#32770, заголовок «Microsoft Office Word», 3 кнопки, есть поле ввода.
+    check("сообщение Word 2003 с VM (3 кнопки, есть поле) — это окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", L"Microsoft Office Word", 3, true), true);
+    check("сообщение с двумя кнопками — это окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", L"Microsoft Word", 2, true), true);
     check("сообщение с одной кнопкой — это окно-сообщение",
-          messageBoxShapeLooksLikeError(L"#32770", 1, false, true), true);
-    check("диалог «Пароль» (есть поле ввода) — НЕ окно-сообщение",
-          messageBoxShapeLooksLikeError(L"#32770", 2, true, true), false);
+          messageBoxShapeLooksLikeError(L"#32770", L"Microsoft Word", 1, true), true);
+    check("диалог «Пароль» — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", L"Пароль", 2, true), false);
     check("окно без кнопок — НЕ окно-сообщение",
-          messageBoxShapeLooksLikeError(L"#32770", 0, false, true), false);
-    check("окно выбора файла (много кнопок) — НЕ окно-сообщение",
-          messageBoxShapeLooksLikeError(L"#32770", 7, false, true), false);
+          messageBoxShapeLooksLikeError(L"#32770", L"Microsoft Office Word", 0, true), false);
+    check("окно без заголовка — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", L"", 2, true), false);
     check("главное окно Word (класс OpusApp) — НЕ окно-сообщение",
-          messageBoxShapeLooksLikeError(L"OpusApp", 2, false, true), false);
+          messageBoxShapeLooksLikeError(L"OpusApp", L"Отчёт - Microsoft Word", 2, true), false);
+
+    // Мягкое правило: любой диалог, кроме «Пароль».
+    check("мягкое правило: диалог с другим заголовком — окно-сообщение",
+          messageBoxLooksLikeError(L"#32770", L"Word", 2), true);
+    check("мягкое правило: диалог «Пароль» — НЕ окно-сообщение",
+          messageBoxLooksLikeError(L"#32770", L"Пароль", 2), false);
 
     // Путь из сообщения Word — реальная строка с VM (Windows Server 2003, Word 2003).
     const std::wstring wordError =
