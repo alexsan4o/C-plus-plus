@@ -284,7 +284,9 @@ BOOL CALLBACK collectMessageBox(HWND hWnd, LPARAM param) {
 
 // Сообщение Word, относящееся к текущей попытке: сначала строго модальное для диалога
 // «Пароль», затем любое окно-сообщение того же процесса Word.
-HWND findErrorBox(HWND passwordDialog) {
+// passwordDialog по умолчанию пуст: сообщение можно искать и после того, как
+// диалог «Пароль» уже закрылся (Word показывает ошибку с задержкой).
+HWND findErrorBox(HWND passwordDialog = nullptr) {
     if (passwordDialog != nullptr && IsWindow(passwordDialog)) {
         MessageBoxSearch owned;
         owned.owner = passwordDialog;
