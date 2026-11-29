@@ -64,23 +64,48 @@ constexpr auto kAcceptedConfirm = std::chrono::milliseconds(300);
 // «Word», «Неверный пароль»...), поэтому окно ищется НЕ по заголовку, а по структуре:
 // диалог (#32770) с единственной кнопкой, который на экране прямо сейчас. Диалог
 // «Пароль» в список не попадает — у него, кроме OK, есть «Отмена».
-bool isSimpleMessageBox(HWND hWnd) {
+// Есть ли у окна поле ввода пароля (RichEdit/EDTBX) — так опознаётся диалог «Пароль».
+bool hasPasswordEdit(HWND hWnd) {
+    return FindWindowExW(hWnd, nullptr, L"RichEdit20W", nullptr) != nullptr ||
+           FindWindowExW(hWnd, nullptr, L"EDTBX", nullptr) != nullptr ||
+           FindWindowExW(hWnd, nullptr, L"Edit", nullptr) != nullptr;
+}
+
+// Окно-сообщение Word (не диалог «Пароль» и не главное окно Word).
+//
+// ВАЖНО: кнопок может быть ДВЕ. На Windows Server 2003 / Word 2003 сообщение
+// «Указан неверный пароль…» содержит «Показать справку >>» и «OK» — проверка
+// «ровно одна кнопка» его пропускала, и программа считала, что ошибки нет.
+// Проверяемая отдельно (в --selftest) часть опознания окна-сообщения.
+bool messageBoxShapeLooksLikeError(const wchar_t *className, int buttonCount,
+                                   bool hasInputField, bool visible) {
+    if (!visible || className == nullptr || lstrcmpiW(className, L"#32770") != 0) {
+        return false;
+    }
+    if (hasInputField) {
+        return false; // диалог «Пароль»: в нём есть поле ввода
+    }
+    return buttonCount >= 1 && buttonCount <= 3;
+}
+
+bool isMessageBoxWindow(HWND hWnd) {
     wchar_t className[64] = {};
     if (GetClassNameW(hWnd, className, 64) == 0 || lstrcmpiW(className, L"#32770") != 0) {
         return false;
     }
 
-    // Дочерние кнопки: у сообщения об ошибке одна, у диалога «Пароль» — OK и Отмена.
+    // Считаем кнопки: у сообщения это OK, у Word 2003 ещё «Показать справку >>».
     int buttons = 0;
     HWND child = nullptr;
     while ((child = FindWindowExW(hWnd, child, L"Button", nullptr)) != nullptr) {
         ++buttons;
-        if (buttons > 1) {
+        if (buttons > 3) {
             return false;
         }
     }
 
-    return buttons == 1;
+    return messageBoxShapeLooksLikeError(className, buttons, hasPasswordEdit(hWnd),
+                                        IsWindowVisible(hWnd) != FALSE);
 }
 
 // PID первого найденного WINWORD.EXE (через Toolhelp, без psapi).
@@ -138,7 +163,7 @@ BOOL CALLBACK collectMessageBox(HWND hWnd, LPARAM param) {
         }
     }
 
-    if (isSimpleMessageBox(hWnd)) {
+    if (isMessageBoxWindow(hWnd)) {
         state->found = hWnd;
         return FALSE;
     }
@@ -179,33 +204,64 @@ HWND findErrorBox(HWND passwordDialog) {
 // окно), окно закрывается принудительно: иначе оно останется на экране и будет
 // приниматься за новую ошибку при каждой следующей попытке.
 void closeErrorBox(HWND hErrorBox) {
-    HWND hOk = FindWindowExW(hErrorBox, nullptr, L"Button", L"OK");
-    if (!hOk) {
-        hOk = FindWindowExW(hErrorBox, nullptr, L"Button", L"&OK");
-    }
-    if (!hOk) {
-        hOk = FindWindowExW(hErrorBox, nullptr, L"Button", nullptr);
-    }
-
-    if (hOk) {
+    // 1. Кнопка подтверждения по ID (в сообщениях Word это IDOK; у кнопки
+    //    «Показать справку >>» другой ID — IDHELP, поэтому её не нажмём).
+    if (HWND hOk = GetDlgItem(hErrorBox, IDOK)) {
         SendMessageW(hOk, BM_CLICK, 0, 0);
         return;
     }
 
+    // 2. По тексту: в разных версиях Word это «OK», «&OK», «ОК» (кириллица).
+    for (const wchar_t *caption : {L"OK", L"&OK", L"ОК", L"&ОК"}) {
+        if (HWND hOk = FindWindowExW(hErrorBox, nullptr, L"Button", caption)) {
+            SendMessageW(hOk, BM_CLICK, 0, 0);
+            return;
+        }
+    }
+
+    // 3. Последняя кнопка в окне (кнопка справки, если она есть, идёт первой).
+    HWND last = nullptr;
+    HWND child = nullptr;
+    while ((child = FindWindowExW(hErrorBox, child, L"Button", nullptr)) != nullptr) {
+        last = child;
+    }
+    if (last) {
+        SendMessageW(last, BM_CLICK, 0, 0);
+        return;
+    }
+
+    // 4. Сообщение без кнопок («зависшее»): закрываем принудительно, иначе оно
+    //    останется на экране и будет принято за ошибку следующей попытки.
     PostMessageW(hErrorBox, WM_CLOSE, 0, 0);
 }
 
-// Закрывает все окна-сообщения Word, оставшиеся от предыдущих попыток: иначе после
-// закрытия диалога пароля «висит» сообщение, и при следующей попытке программа
-// принимает его за ответ Word на новый пароль.
+// Закрывает окно ошибки и дожидается, что оно действительно исчезло. Без ожидания
+// мы успевали отправить следующий пароль, пока сообщение ещё висело, и Word
+// игнорировал ввод — программа продолжала перебор, не проверив ни одного пароля.
+bool closeErrorBoxAndWait(HWND hErrorBox, int timeoutMs = 2000) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!IsWindow(hErrorBox)) {
+            return true;
+        }
+        closeErrorBox(hErrorBox);
+        std::this_thread::sleep_for(kPollInterval);
+    }
+    return !IsWindow(hErrorBox);
+}
+
 void dismissStaleErrorBoxes() {
     for (int round = 0; round < 4; ++round) {
         const HWND hError = findErrorBox(findPasswordDialog());
         if (!hError) {
             return;
         }
-        closeErrorBox(hError);
-        Sleep(60);
+        if (closeErrorBoxAndWait(hError)) {
+            // Заодно забираем текст: по нему в журнале видно, что ответил Word.
+            // (Текст читается до закрытия в tryPassword, здесь он не нужен.)
+            std::this_thread::sleep_for(kPollInterval);
+        }
     }
 }
 
@@ -789,38 +845,40 @@ HWND findPasswordDialog() {
 TryResult tryPassword(const std::string &password) {
     const HWND hDialog = findPasswordDialog();
     if (!hDialog) {
-        return TryResult::NoDialog;
+        return TryResult::NoDialog; // окно уже закрыто, вводить некуда
     }
 
     // Снимок окон Word «до» попытки: после верного пароля Word откроет документ
     // и в его заголовке появится имя файла.
     const WordWindows before = wordWindows();
 
-    // Перед вводом убираем окна-сообщения от предыдущих попыток: иначе «зависшее»
-    // сообщение будет принято за ответ Word на этот пароль.
+    // Остатки прошлых сообщений убираем ДО ввода и ждём, что они реально исчезли.
     dismissStaleErrorBoxes();
 
     submitPassword(hDialog, password);
 
     const auto deadline = std::chrono::steady_clock::now() + kWaitAfterSubmit;
+    bool dialogWasClosed = false;
 
     while (std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(kPollInterval);
 
-        // 1. Сообщение Word. Запоминаем его текст (пригодится в журнале — на VM видно,
-        // что именно ответил Word), закрываем окно и говорим «не подошёл».
+        // 1. Сообщение Word — это ответ «пароль неверный». Запоминаем текст
+        // (на VM видно, что именно ответил Word), закрываем окно и ЖДЁМ, что оно
+        // исчезло: иначе следующий пароль уходит в заблокированный диалог.
         if (const HWND hError = findErrorBox(IsWindow(hDialog) ? hDialog : nullptr)) {
             const std::wstring text = messageBoxText(hError);
             if (!text.empty()) {
                 g_lastErrorText = text;
             }
-            closeErrorBox(hError);
+            closeErrorBoxAndWait(hError);
             return TryResult::Wrong;
         }
 
         if (IsWindow(hDialog)) {
             continue; // диалог ещё на экране — ждём дальше
         }
+        dialogWasClosed = true;
 
         // 2. Диалог закрылся. Успех — ТОЛЬКО если Word открыл документ.
         // Отсутствие окна ошибки успехом не считается: на VM Word закрывает диалог
@@ -829,21 +887,17 @@ TryResult tryPassword(const std::string &password) {
             return TryResult::Accepted;
         }
 
-        // Документ не открылся. Если Word снова просит пароль — попытка не подошла;
-        // если он закрыл и диалог, и себя — перебор продолжается с переоткрытия
-        // документа (NoDialog), а не с «пароль найден».
+        // 3. Word снова просит пароль (например, свернул документ) — не подошёл.
         if (findPasswordDialog()) {
             return TryResult::Wrong;
         }
-        if (!wordWindows().titles.empty()) {
-            return TryResult::Wrong; // окно Word живо, просто документ не открылся
-        }
-        return TryResult::NoDialog;
+
+        // 4. Документ не открылся, и Word закрыл диалог. Это НЕ успех: вызывающий
+        // переоткроет документ и продолжит перебор с этого же пароля.
+        break;
     }
 
-    // Диалог так и не закрылся: ввод не дошёл до Word. Это не успех — вызывающий
-    // увидит Timeout и попробует переоткрыть документ.
-    return TryResult::Timeout;
+    return dialogWasClosed ? TryResult::NoDialog : TryResult::Timeout;
 }
 
 std::string lastErrorText() {
@@ -889,6 +943,21 @@ bool runWindowSelfTest(std::ostream &out) {
 
     check("имя документа без каталога и расширения",
           documentBaseName(L"C:\\dir\\лаба.DOC") == L"лаба", true);
+
+    // Окно ошибки Word 2003: «Показать справку >>» + «OK». Оно обязано опознаваться,
+    // иначе сообщение висит на экране, а программа не видит ответа Word.
+    check("сообщение Word 2003 с двумя кнопками — это окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", 2, false, true), true);
+    check("сообщение с одной кнопкой — это окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", 1, false, true), true);
+    check("диалог «Пароль» (есть поле ввода) — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", 2, true, true), false);
+    check("окно без кнопок — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", 0, false, true), false);
+    check("окно выбора файла (много кнопок) — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"#32770", 7, false, true), false);
+    check("главное окно Word (класс OpusApp) — НЕ окно-сообщение",
+          messageBoxShapeLooksLikeError(L"OpusApp", 2, false, true), false);
 
     out << (ok ? "Самопроверка решения «пароль принят» пройдена.\n"
                : "Самопроверка решения «пароль принят» НЕ пройдена.\n");
