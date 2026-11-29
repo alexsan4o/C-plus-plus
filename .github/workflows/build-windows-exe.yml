@@ -49,10 +49,15 @@ jobs:
           cmake --preset windows32 -G "MSYS Makefiles"
           cmake --build --preset windows32
 
-      - name: Проверить, что exe — 32-битный PE под Windows 5.2
+      # Отдельная проверка не нужна: check_exe.cmake уже выполняется в POST_BUILD
+      # после каждой линковки (и удаляет негодный exe). Здесь только показываем,
+      # что получилось, — список импортируемых DLL виден в логе шага сборки.
+      - name: Показать, что собралось
         run: |
+          ls -l build32/*.exe
           for exe in build32/docBroot.exe build32/mdbBroot.exe; do
-            cmake -DTARGET_FILE="$exe" -DTARGET_NAME="$(basename "$exe")" -P cmake/check_exe.cmake
+            echo "== $exe"
+            objdump -p "$exe" | grep -E 'Subsystem|DLL Name' || true
           done
 
       - name: Самопроверка (на Windows-раннере можно запустить exe)
