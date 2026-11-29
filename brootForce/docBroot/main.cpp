@@ -36,8 +36,12 @@ namespace {
 constexpr const char *kDictionaryFile = "basic_weak_passwords.txt";
 
 // Верхняя граница перебора: суммарно столько попыток делает Random и Mask.
+// Через окно Word одна попытка занимает 0,3-1 с (ввод, ответ Word, закрытие сообщения),
+// поэтому 1000 попыток — это часы. Ограничиваем этап и по числу, и по времени.
 constexpr int kMaxAttempts = 1000;
 constexpr int kMaxRandomLength = 8;
+constexpr int kRandomStageSeconds = 60;
+constexpr int kMaskStageSeconds = 60;
 
 const char *kExitHint = "Чтобы программа работала, откройте в Word учебный документ "
                         "с паролем и оставьте окно «Пароль» на экране.";
@@ -93,10 +97,12 @@ bf::doc::RandResult tryRandom(std::string &password) {
 
     bf::printlnUtf8("  Алфавит: " + std::to_string(alphabet.size()) +
                     " символов, длина до " + std::to_string(kMaxRandomLength) +
-                    " символов, максимум " + std::to_string(kMaxAttempts) + " попыток");
+                    " символов, максимум " + std::to_string(kMaxAttempts) +
+                    " попыток и " + std::to_string(kRandomStageSeconds) + " секунд");
 
     const bf::doc::RandResult result =
-        bf::doc::brootWithUniqPswd(alphabet, kMaxRandomLength, kMaxAttempts, password);
+        bf::doc::brootWithUniqPswd(alphabet, kMaxRandomLength, kMaxAttempts,
+                                  kRandomStageSeconds, password);
 
     if (result == bf::doc::RandResult::Found) {
         bf::printlnUtf8("");
@@ -117,7 +123,7 @@ bf::doc::MaskResult tryMask(const std::vector<std::string> &surnames,
         bf::printlnUtf8("  Фамилия: " + bf::doc::formatBase(surname));
 
         const bf::doc::MaskResult result =
-            bf::doc::generateMaskedPassword(surname, password);
+            bf::doc::generateMaskedPassword(surname, kMaskStageSeconds, password);
 
         if (result == bf::doc::MaskResult::Found) {
             bf::printlnUtf8("");

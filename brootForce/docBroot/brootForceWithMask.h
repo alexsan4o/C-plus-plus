@@ -22,7 +22,9 @@ enum class MaskResult {
 std::string formatBase(std::string base);
 
 // Перебирает пароли вида <Фамилия><0000..9999> без повторов.
+// maxSeconds — предел времени на одну фамилию (через окно Word попытка идёт секунды).
 MaskResult generateMaskedPassword(const std::string &rawSurname,
+                                  int maxSeconds,
                                   std::string &foundPassword);
 
 } // namespace bf::doc
