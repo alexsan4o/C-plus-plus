@@ -14,8 +14,9 @@
 #include "brootWithBase.h"
 
 #include <algorithm>
-#include <fstream>
+#include <cstdint>
 #include <unordered_set>
+#include <vector>
 
 #include "console.h"
 #include "wordDialog.h"
@@ -37,20 +38,36 @@ bool loadDictionary(const std::string &filePath,
 
     // Только чтение: раньше использовался std::fstream (in|out), из-за чего «Unable to open»
     // появлялся даже на файле, доступном только для чтения, и в папке без прав на запись.
-    std::ifstream file(filePath);
-    if (!file) {
-        error = "не удалось открыть файл словаря: " + filePath;
+    //
+    // Файл читается через bf::readFileBytes (на Windows путь переводится в UTF-16 и файл
+    // открывается _wfopen), поэтому кириллица в пути к словарю тоже работает.
+    std::vector<std::uint8_t> raw;
+    std::string readError;
+    if (!bf::readFileBytes(filePath, raw, readError)) {
+        error = "не удалось открыть файл словаря: " + filePath + " (" + readError + ")";
         return false;
     }
 
-    std::string line;
-    while (std::getline(file, line)) {
+    std::string text(raw.begin(), raw.end());
+    // Словарь мог быть сохранён «Блокнотом» в ANSI (cp1251) — тогда перекодируем,
+    // иначе русские слова в нём станут мусором и не совпадут с паролем.
+    text = bf::healUtf8(text);
+
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t end = text.find('\n', start);
+        std::string line = text.substr(start, end == std::string::npos ? std::string::npos
+                                                                      : end - start);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back(); // файл может быть в формате CRLF
         }
         if (!line.empty()) {
             dictionary.push_back(line);
         }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
     }
 
     if (dictionary.empty()) {
@@ -66,9 +83,21 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
 {
     foundPassword.clear();
 
+    // Запоминаем документ, пока диалог на экране: если Word его закроет, его надо
+    // будет открыть заново, иначе перебирать пароли станет некуда. Уже известный путь
+    // (например, найденный при старте программы) не затирается.
+    rememberPasswordDialog();
+    if (!rememberedDocumentPath().empty()) {
+        printlnUtf8("  документ для переоткрытия: " + rememberedDocumentPath());
+    }
+
     if (!findPasswordDialog()) {
         return BaseResult::NoDialog;
     }
+
+    // Сколько раз за один проход пробовали переоткрыть документ — чтобы не зациклиться,
+    // если Word вообще отказывается показывать диалог.
+    int reopenAttempts = 0;
 
     std::unordered_set<std::string> tried;
     std::size_t attempts = 0;
@@ -85,15 +114,29 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
                 ++attempts;
 
                 const TryResult result = tryPassword(candidate);
+                logAttempt(attempts, candidate, result);
+                if (attempts <= 3 && !lastErrorText().empty()) {
+                    // Первые попытки печатаем с ответом Word даже без --verbose:
+                    // по нему видно, доходит ли ввод до диалога.
+                    printlnUtf8("  ответ Word: " + lastErrorText());
+                }
                 if (result == TryResult::Accepted) {
                     foundPassword = candidate;
                     return BaseResult::Found;
                 }
 
+                // Окно закрылось или Word не ответил: не сдаёмся сразу — открываем
+                // документ заново и продолжаем перебор с того же места.
                 if (result == TryResult::NoDialog || result == TryResult::Timeout) {
-                    printlnUtf8("");
-                    printlnUtf8(std::string("  ") + describe(result));
-                    return BaseResult::NotFound;
+                    if (reopenAttempts >= 3 || reopenPasswordDialog() == nullptr) {
+                        printlnUtf8("");
+                        printlnUtf8(std::string("  ") + describe(result));
+                        return BaseResult::NotFound;
+                    }
+                    ++reopenAttempts;
+                    printlnUtf8(std::string("  ") + describe(result) +
+                                " — открываю документ заново: " +
+                                rememberedDocumentPath());
                 }
 
                 // Прогресс печатаем не каждой попыткой, иначе консоль «залипает».

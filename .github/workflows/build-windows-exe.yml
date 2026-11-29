@@ -1,0 +1,75 @@
+# Сборка brootForce под Windows Server 2003 (32-bit) без локального тулчейна.
+#
+# Зачем: на Linux-хосте MinGW может оказаться собранным под UCRT — такой exe требует
+# api-ms-win-crt-*.dll, которых в Server 2003 нет. MSYS2 MINGW32 на Windows-раннере
+# собран под msvcrt, поэтому получается настоящий exe для NT 5.2.
+#
+# После сборки проверка из cmake/check_exe.cmake (расширение, MZ, i386, подсистема 5.2,
+# отсутствие внешнего рантайма) выполняется автоматически, а готовые exe выкладываются
+# артефактом «brootForce-win32».
+name: Windows Server 2003 build (.exe)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-win32:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: brootForce
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установить 32-битный MinGW (msvcrt) и CMake
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: false
+          install: >-
+            mingw-w64-i686-gcc
+            mingw-w64-i686-cmake
+            make
+
+      - name: Показать компилятор
+        run: |
+          i686-w64-mingw32-g++ --version
+          cmake --version
+
+      - name: Собрать .exe (preset windows32)
+        # Toolchain-файл сам находит i686-w64-mingw32-* в PATH. Генератор передаётся
+        # явно: в preset стоит Unix Makefiles, которого в MSYS2-окружении может не быть
+        # под этим именем (там mingw32-make / MSYS Makefiles).
+        run: |
+          cmake --preset windows32 -G "MSYS Makefiles"
+          cmake --build --preset windows32
+
+      # Отдельная проверка не нужна: check_exe.cmake уже выполняется в POST_BUILD
+      # после каждой линковки (и удаляет негодный exe). Здесь только показываем,
+      # что получилось, — список импортируемых DLL виден в логе шага сборки.
+      - name: Показать, что собралось
+        run: |
+          ls -l build32/*.exe
+          for exe in build32/docBroot.exe build32/mdbBroot.exe; do
+            echo "== $exe"
+            objdump -p "$exe" | grep -E 'Subsystem|DLL Name' || true
+          done
+
+      - name: Самопроверка (на Windows-раннере можно запустить exe)
+        run: |
+          ./build32/docBroot.exe --selftest
+          ./build32/docBroot.exe --encoding
+          ./build32/mdbBroot.exe --selftest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brootForce-win32
+          path: |
+            brootForce/build32/docBroot.exe
+            brootForce/build32/mdbBroot.exe
+            brootForce/basic_weak_passwords.txt

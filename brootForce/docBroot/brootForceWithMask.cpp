@@ -37,9 +37,13 @@ MaskResult generateMaskedPassword(const std::string &rawSurname,
         throw std::invalid_argument("Фамилия не может быть пустой");
     }
 
+    rememberPasswordDialog(); // документ нужен, если Word закроет диалог
+
     if (!findPasswordDialog()) {
         return MaskResult::NoDialog;
     }
+
+    int reopenAttempts = 0;
 
     static std::mt19937 gen(std::random_device{}());
     std::unordered_set<std::string> usedPasswords;
@@ -60,14 +64,20 @@ MaskResult generateMaskedPassword(const std::string &rawSurname,
         }
 
         const TryResult result = tryPassword(password);
+        logAttempt(static_cast<std::size_t>(attempt) + 1, password, result);
         if (result == TryResult::Accepted) {
             foundPassword = password;
             return MaskResult::Found;
         }
 
         if (result == TryResult::NoDialog || result == TryResult::Timeout) {
-            printlnUtf8(std::string("  ") + describe(result));
-            return MaskResult::Exhausted;
+            if (reopenAttempts >= 3 || reopenPasswordDialog() == nullptr) {
+                printlnUtf8(std::string("  ") + describe(result));
+                return MaskResult::Exhausted;
+            }
+            ++reopenAttempts;
+            printlnUtf8(std::string("  ") + describe(result) +
+                        " — открываю документ заново: " + rememberedDocumentPath());
         }
     }
 

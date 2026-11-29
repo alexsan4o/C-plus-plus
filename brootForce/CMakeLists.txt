@@ -131,6 +131,17 @@ if(BROOTFORCE_HAVE_WINDOWS)
             endif()
         endif()
 
+        # --- Системные библиотеки --------------------------------------------
+        # MinGW их сам не подключает, а без них exe падал бы на линковке — и это
+        # выяснилось бы только при сборке под Windows.
+        #   shell32 — CommandLineToArgvW (bf::commandLineArgs), ShellExecuteW,
+        #             SHGetFolderPathW (переоткрытие документа в docBroot).
+        # psapi намеренно НЕ линкуется: в свежих MinGW он тянет K32*-функции из нового
+        # kernel32, которых в Windows Server 2003 нет (exe вообще не запустился бы).
+        # Список процессов и модулей берётся через Toolhelp (kernel32).
+        #   advapi32 — RegOpenKeyExW/RegQueryValueExW (список недавних документов Word).
+        target_link_libraries(${target} PRIVATE shell32 advapi32)
+
         if(BROOTFORCE_IS_MINGW)
             message(STATUS "${target}: MinGW — линкую рантайм статически, цель: Windows >= 5.2 (Server 2003)")
             target_link_options(${target} PRIVATE
@@ -162,15 +173,17 @@ if(BROOTFORCE_HAVE_WINDOWS)
     message(STATUS "brootForce: собираю .exe под Windows >= 5.2 (Server 2003 / XP x64)")
 
     # --- Жёсткая проверка результата -----------------------------------------
-    # 1) расширение .exe; 2) файл — настоящий PE (MZ), а не ELF; 3) 32-битный,
-    # потому что 64-битный exe на Server 2003 x86 не запустится.
+    # check_exe.cmake проверяет: расширение .exe, сигнатуру PE, i386 (не x64),
+    # версию подсистемы не выше 5.2 и отсутствие внешнего рантайма в таблице импорта.
+    # При ошибке файл УДАЛЯЕТСЯ: иначе в каталоге сборки оставался бы заведомо негодный
+    # exe, и его можно было бы случайно скопировать на VM (ровно так уже было).
     foreach(target docBroot mdbBroot)
         add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND ${CMAKE_COMMAND}
                 -DTARGET_FILE=$<TARGET_FILE:${target}>
                 -DTARGET_NAME=${target}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_exe.cmake"
-                COMMENT "Проверяю, что ${target} — 32-битный Windows PE")
+                COMMENT "Проверяю, что ${target} — 32-битный Windows PE под Windows 5.2")
     endforeach()
 
     # Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.

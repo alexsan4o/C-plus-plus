@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include "cfb.h"
+#include "console.h"
 #include "hashes.h"
 
 namespace bf::doc::hash {
@@ -120,10 +121,10 @@ bool readEncryption(const std::string &path, DocEncryption &info, std::string &e
 
     {
         // Отдельное сообщение для .docx/.zip: там другой формат, OLE2 не поможет.
-        std::ifstream probe(path, std::ios::binary);
-        char signature[4] = {};
-        probe.read(signature, sizeof(signature));
-        if (signature[0] == 'P' && signature[1] == 'K') {
+        std::vector<std::uint8_t> probe;
+        std::string probeError;
+        if (bf::readFileHead(path, 4, probe, probeError) && probe.size() >= 2 &&
+            probe[0] == 'P' && probe[1] == 'K') {
             error = "это файл OOXML (.docx/.zip): поддерживаются только .doc Word 97-2003";
             return false;
         }
