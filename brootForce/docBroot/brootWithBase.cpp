@@ -110,6 +110,7 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
                 ++attempts;
 
                 const TryResult result = tryPassword(candidate);
+                logAttempt(attempts, candidate, result);
                 if (result == TryResult::Accepted) {
                     foundPassword = candidate;
                     return BaseResult::Found;

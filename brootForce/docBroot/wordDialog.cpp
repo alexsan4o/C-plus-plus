@@ -3,10 +3,16 @@
 //
 // Работа с окном ввода пароля Microsoft Word.
 //
+// Главное правило: ЛЮБОЕ закрытие диалога «Пароль» после ввода пароля считается
+// НЕВЕРНЫМ паролем, кроме одного случая — Word открыл документ и показал его окно.
+// Раньше успех определялся по «не появилось окно ошибки», и на VM это давало ложное
+// «пароль найден» после первого же неверного пароля: окно ошибки там называется иначе,
+// а диалог «Пароль» Word просто закрывал (иногда вместе с документом).
+//
 // Что исправлено по сравнению с исходной версией:
-//   1. успехом считалось простое исчезновение окна «Пароль» — теперь окно ошибки
-//      ищется в нескольких вариантах, а перед объявлением успеха происходит повторная
-//      проверка (окно ошибки / повторный запрос пароля);
+//   1. успехом считалось простое исчезновение окна «Пароль» — теперь успех требует
+//      ДОКАЗАТЕЛЬСТВА: документ открылся (окно Word с заголовком документа), а любое
+//      другое закрытие диалога = неверный пароль;
 //   2. неверный пароль больше не возвращается как найденный;
 //   3. пароль отправляется в UTF-16LE (раньше байты строки отправлялись как wchar_t —
 //      для паролей с не-ASCII символами это давало мусор);
@@ -53,36 +59,179 @@ constexpr auto kErrorBoxGrace = std::chrono::milliseconds(250);
 constexpr auto kAcceptedConfirm = std::chrono::milliseconds(300);
 
 
-// Заголовки окон, в которых Word сообщает о неверном пароле.
-const wchar_t *const kErrorCaptions[] = {
-    L"Microsoft Office Word",
-    L"Microsoft Word",
-};
+// «Пароль неверный» Word показывает модальным диалогом с одной кнопкой OK. Заголовок
+// зависит от версии и языка системы («Microsoft Office Word», «Microsoft Word»,
+// «Word», «Неверный пароль»...), поэтому окно ищется НЕ по заголовку, а по структуре:
+// диалог (#32770) с единственной кнопкой, который на экране прямо сейчас. Диалог
+// «Пароль» в список не попадает — у него, кроме OK, есть «Отмена».
+bool isSimpleMessageBox(HWND hWnd) {
+    wchar_t className[64] = {};
+    if (GetClassNameW(hWnd, className, 64) == 0 || lstrcmpiW(className, L"#32770") != 0) {
+        return false;
+    }
 
-HWND findErrorBox(HWND passwordDialog) {
-    for (const wchar_t *caption : kErrorCaptions) {
-        if (const HWND hError = FindWindowW(L"#32770", caption)) {
-            return hError;
+    // Дочерние кнопки: у сообщения об ошибке одна, у диалога «Пароль» — OK и Отмена.
+    int buttons = 0;
+    HWND child = nullptr;
+    while ((child = FindWindowExW(hWnd, child, L"Button", nullptr)) != nullptr) {
+        ++buttons;
+        if (buttons > 1) {
+            return false;
         }
     }
 
-    // В некоторых версиях сообщение о неверном пароле — дочерний диалог окна «Пароль».
-    if (passwordDialog && IsWindow(passwordDialog)) {
-        return FindWindowExW(passwordDialog, nullptr, L"#32770", nullptr);
-    }
-
-    return nullptr;
+    return buttons == 1;
 }
 
-// Закрывает окно с сообщением о неверном пароле.
+// PID первого найденного WINWORD.EXE (через Toolhelp, без psapi).
+DWORD firstWordProcessId() {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+
+    DWORD found = 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            std::wstring name(entry.szExeFile);
+            for (wchar_t &ch : name) {
+                ch = static_cast<wchar_t>(towlower(ch));
+            }
+            if (name.find(L"winword") != std::wstring::npos) {
+                found = entry.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return found;
+}
+
+struct MessageBoxSearch {
+    HWND owner = nullptr;
+    bool requireOwner = false;
+    DWORD processId = 0;
+    HWND found = nullptr;
+};
+
+BOOL CALLBACK collectMessageBox(HWND hWnd, LPARAM param) {
+    auto *state = reinterpret_cast<MessageBoxSearch *>(param);
+
+    if (!IsWindowVisible(hWnd)) {
+        return TRUE;
+    }
+
+    if (state->requireOwner) {
+        // Строго модальное окно диалога «Пароль».
+        if (GetWindow(hWnd, GW_OWNER) != state->owner) {
+            return TRUE;
+        }
+    } else if (state->processId != 0) {
+        // Сообщение принадлежит тому же WINWORD.EXE (владельцем может быть и главное
+        // окно Word) — чужие сообщения, вроде Run-time error, отсекаются по процессу.
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hWnd, &pid);
+        if (pid != state->processId) {
+            return TRUE;
+        }
+    }
+
+    if (isSimpleMessageBox(hWnd)) {
+        state->found = hWnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// Сообщение Word, относящееся к текущей попытке: сначала строго модальное для диалога
+// «Пароль», затем любое окно-сообщение того же процесса Word.
+HWND findErrorBox(HWND passwordDialog) {
+    if (passwordDialog != nullptr && IsWindow(passwordDialog)) {
+        MessageBoxSearch owned;
+        owned.owner = passwordDialog;
+        owned.requireOwner = true;
+        EnumWindows(collectMessageBox, reinterpret_cast<LPARAM>(&owned));
+        if (owned.found) {
+            return owned.found;
+        }
+    }
+
+    DWORD pid = 0;
+    if (passwordDialog != nullptr && IsWindow(passwordDialog)) {
+        GetWindowThreadProcessId(passwordDialog, &pid);
+    }
+    if (pid == 0) {
+        pid = firstWordProcessId();
+    }
+    if (pid == 0) {
+        return nullptr;
+    }
+
+    MessageBoxSearch byProcess;
+    byProcess.processId = pid;
+    EnumWindows(collectMessageBox, reinterpret_cast<LPARAM>(&byProcess));
+    return byProcess.found;
+}
+
+// Закрывает сообщение Word. Если кнопка не найдена (диалог без кнопок, «зависшее»
+// окно), окно закрывается принудительно: иначе оно останется на экране и будет
+// приниматься за новую ошибку при каждой следующей попытке.
 void closeErrorBox(HWND hErrorBox) {
     HWND hOk = FindWindowExW(hErrorBox, nullptr, L"Button", L"OK");
     if (!hOk) {
+        hOk = FindWindowExW(hErrorBox, nullptr, L"Button", L"&OK");
+    }
+    if (!hOk) {
         hOk = FindWindowExW(hErrorBox, nullptr, L"Button", nullptr);
     }
+
     if (hOk) {
         SendMessageW(hOk, BM_CLICK, 0, 0);
+        return;
     }
+
+    PostMessageW(hErrorBox, WM_CLOSE, 0, 0);
+}
+
+// Закрывает все окна-сообщения Word, оставшиеся от предыдущих попыток: иначе после
+// закрытия диалога пароля «висит» сообщение, и при следующей попытке программа
+// принимает его за ответ Word на новый пароль.
+void dismissStaleErrorBoxes() {
+    for (int round = 0; round < 4; ++round) {
+        const HWND hError = findErrorBox(findPasswordDialog());
+        if (!hError) {
+            return;
+        }
+        closeErrorBox(hError);
+        Sleep(60);
+    }
+}
+
+// Текст сообщения Word (для журнала и определения причины).
+std::wstring messageBoxText(HWND hErrorBox) {
+    std::wstring all;
+
+    wchar_t caption[256] = {};
+    if (GetWindowTextW(hErrorBox, caption, 256) > 0) {
+        all += caption;
+    }
+
+    for (HWND child = FindWindowExW(hErrorBox, nullptr, L"Static", nullptr); child != nullptr;
+         child = FindWindowExW(hErrorBox, child, L"Static", nullptr)) {
+        const int length = GetWindowTextLengthW(child);
+        if (length <= 0) {
+            continue;
+        }
+        std::wstring line(static_cast<std::size_t>(length) + 1, L'\0');
+        GetWindowTextW(child, &line[0], length + 1);
+        line.resize(static_cast<std::size_t>(length));
+        all += L" ";
+        all += line;
+    }
+
+    return all;
 }
 
 // Поле ввода пароля: в разных версиях Word это RichEdit20W или EDTBX.
@@ -96,18 +245,43 @@ HWND findPasswordEdit(HWND passwordDialog) {
 void submitPassword(HWND passwordDialog, const std::string &password) {
     const std::wstring widePassword = toUtf16(password);
 
-    if (HWND hEdit = findPasswordEdit(passwordDialog)) {
-        SendMessageW(hEdit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(widePassword.c_str()));
-        PostMessageW(hEdit, WM_KEYDOWN, VK_RETURN, 0);
-        PostMessageW(hEdit, WM_KEYUP, VK_RETURN, 0);
+    HWND hEdit = findPasswordEdit(passwordDialog);
+    if (!hEdit) {
+        // Поле ввода не найдено — печатаем символы в само окно диалога
+        // и отправляем Enter туда же (раньше Enter уходил в nullptr).
+        TypeTextToWindow(passwordDialog, widePassword);
+        PostMessageW(passwordDialog, WM_KEYDOWN, VK_RETURN, 0);
+        PostMessageW(passwordDialog, WM_KEYUP, VK_RETURN, 0);
         return;
     }
 
-    // Поле ввода не найдено — печатаем символы в само окно диалога
-    // и отправляем Enter туда же (раньше Enter уходил в nullptr).
-    TypeTextToWindow(passwordDialog, widePassword);
-    PostMessageW(passwordDialog, WM_KEYDOWN, VK_RETURN, 0);
-    PostMessageW(passwordDialog, WM_KEYUP, VK_RETURN, 0);
+    SendMessageW(hEdit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(widePassword.c_str()));
+
+    // Проверяем, что текст действительно в поле: Word иногда игнорирует WM_SETTEXT
+    // (поле только для чтения до какого-то события) — тогда вводим символы вручную.
+    // Без этой проверки Enter отправлял ПУСТОЙ пароль, и было непонятно, почему
+    // ни один пароль не подходит.
+    std::wstring readBack(widePassword.size() + 2, L'\0');
+    const LRESULT length = SendMessageW(hEdit, WM_GETTEXT,
+                                        static_cast<WPARAM>(readBack.size()),
+                                        reinterpret_cast<LPARAM>(&readBack[0]));
+    readBack.resize(length > 0 ? static_cast<std::size_t>(length) : 0);
+
+    if (readBack != widePassword) {
+        SendMessageW(hEdit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
+        SetFocus(hEdit);
+        TypeTextToWindow(hEdit, widePassword);
+    }
+
+    // Кнопку OK нажимаем напрямую: Enter доходит до кнопки не во всех версиях Word,
+    // особенно когда фокус остался не в поле ввода.
+    if (HWND hOk = GetDlgItem(passwordDialog, IDOK)) {
+        SendMessageW(hOk, BM_CLICK, 0, 0);
+        return;
+    }
+
+    PostMessageW(hEdit, WM_KEYDOWN, VK_RETURN, 0);
+    PostMessageW(hEdit, WM_KEYUP, VK_RETURN, 0);
 }
 
 // --- определение документа, который просит пароль -----------------------------
@@ -382,12 +556,114 @@ bool openDocumentWithWord(const std::wstring &path) {
     return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
+// Текст последнего сообщения Word об ошибке — печатается в журнале, чтобы на VM было
+// видно, что именно ответил Word (в том числе «слишком много неверных паролей»).
+std::wstring g_lastErrorText;
+
 // Документ, к которому относится открытый диалог «Пароль».
 std::wstring g_documentPath;
 // Что запомнили: путь или только имя файла из заголовка.
 bool g_haveDocumentPath = false;
 
 } // namespace
+
+// Все видимые окна Word верхнего уровня и их заголовки.
+//
+// Зачем: после верного пароля Word открывает документ — появляется окно с заголовком
+// «<Имя документа> - Microsoft Word». После неверного пароля окно Word обычно остаётся
+// прежним (заголовок не меняется), а документ не открывается. Сравнивая ЭТИ заголовки
+// до и после попытки, можно отличить успех от неудачи. Раньше успех определялся по
+// отсутствию окна ошибки, и первый же неверный пароль объявлялся найденным.
+struct WordWindows {
+    std::vector<std::wstring> titles;
+};
+
+struct WordWindowsSearch {
+    WordWindows windows;
+};
+
+BOOL CALLBACK collectWordWindows(HWND hWnd, LPARAM param) {
+    auto *state = reinterpret_cast<WordWindowsSearch *>(param);
+
+    if (!IsWindowVisible(hWnd) || GetWindow(hWnd, GW_OWNER) != nullptr) {
+        return TRUE;
+    }
+
+    const int length = GetWindowTextLengthW(hWnd);
+    if (length <= 0) {
+        return TRUE;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hWnd, &pid);
+    if (pid == 0 || !isWordProcess(pid)) {
+        return TRUE;
+    }
+
+    std::wstring title(static_cast<std::size_t>(length) + 1, L'\0');
+    GetWindowTextW(hWnd, &title[0], length + 1);
+    title.resize(static_cast<std::size_t>(length));
+
+    state->windows.titles.push_back(title);
+    return TRUE;
+}
+
+WordWindows wordWindows() {
+    WordWindowsSearch state;
+    EnumWindows(collectWordWindows, reinterpret_cast<LPARAM>(&state));
+    std::sort(state.windows.titles.begin(), state.windows.titles.end());
+    return state.windows;
+}
+
+std::wstring toLowerWide(std::wstring text) {
+    for (wchar_t &ch : text) {
+        ch = static_cast<wchar_t>(towlower(ch));
+    }
+    return text;
+}
+
+// Имя документа без каталога и расширения — для сравнения с заголовком окна Word.
+std::wstring documentBaseName(const std::wstring &path) {
+    std::size_t start = path.find_last_of(L"\\/");
+    start = (start == std::wstring::npos) ? 0 : start + 1;
+    std::wstring name = toLowerWide(path.substr(start));
+    const std::size_t dot = name.find_last_of(L'.');
+    if (dot != std::wstring::npos) {
+        name.erase(dot);
+    }
+    return name;
+}
+
+// Заголовок вида «<Имя документа> - Microsoft Word». Пустое окно Word называется
+// просто «Microsoft Word» — оно документом не считается.
+bool looksLikeDocumentTitle(const std::wstring &title) {
+    const std::size_t dash = title.rfind(L" - ");
+    if (dash == std::wstring::npos || dash == 0) {
+        return false;
+    }
+    const std::wstring name = toLowerWide(title.substr(0, dash));
+    return !name.empty() && name != L"microsoft word" && name != L"microsoft office word";
+}
+
+// Появился ли документ: имя документа в заголовке, либо набор заголовков изменился.
+bool documentAppeared(const WordWindows &before, const WordWindows &after,
+                      const std::wstring &documentPath) {
+    for (const std::wstring &title : after.titles) {
+        if (!looksLikeDocumentTitle(title)) {
+            continue;
+        }
+        const std::wstring name = documentBaseName(documentPath);
+        if (!name.empty() && toLowerWide(title).find(name) != std::wstring::npos) {
+            return true; // в заголовке именно наш документ
+        }
+    }
+
+    if (after.titles.empty()) {
+        return false;
+    }
+    return after.titles != before.titles &&
+           std::any_of(after.titles.begin(), after.titles.end(), looksLikeDocumentTitle);
+}
 
 bool looksLikeWordDocument(const std::string &pathUtf8) {
     const std::size_t dot = pathUtf8.find_last_of('.');
@@ -504,46 +780,134 @@ TryResult tryPassword(const std::string &password) {
         return TryResult::NoDialog;
     }
 
+    // Снимок окон Word «до» попытки: после верного пароля Word откроет документ
+    // и в его заголовке появится имя файла.
+    const WordWindows before = wordWindows();
+
+    // Перед вводом убираем окна-сообщения от предыдущих попыток: иначе «зависшее»
+    // сообщение будет принято за ответ Word на этот пароль.
+    dismissStaleErrorBoxes();
+
     submitPassword(hDialog, password);
 
     const auto deadline = std::chrono::steady_clock::now() + kWaitAfterSubmit;
+
     while (std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(kPollInterval);
 
-        if (const HWND hError = findErrorBox(hDialog)) {
+        // 1. Сообщение Word. Запоминаем его текст (пригодится в журнале — на VM видно,
+        // что именно ответил Word), закрываем окно и говорим «не подошёл».
+        if (const HWND hError = findErrorBox(IsWindow(hDialog) ? hDialog : nullptr)) {
+            const std::wstring text = messageBoxText(hError);
+            if (!text.empty()) {
+                g_lastErrorText = text;
+            }
             closeErrorBox(hError);
             return TryResult::Wrong;
         }
 
-        if (!IsWindow(hDialog)) {
-            // Диалог закрылся. Перед объявлением успеха даём Word время показать ошибку
-            // и проверяем, не запрашивает ли он пароль снова.
-            std::this_thread::sleep_for(kErrorBoxGrace);
+        if (IsWindow(hDialog)) {
+            continue; // диалог ещё на экране — ждём дальше
+        }
 
-            if (const HWND hLateError = findErrorBox(hDialog)) {
-                closeErrorBox(hLateError);
-                return TryResult::Wrong;
-            }
-
-            if (findPasswordDialog()) {
-                return TryResult::Wrong; // Word снова просит пароль — предыдущий не подошёл
-            }
-
-            // Финальное подтверждение: окно ошибки могло появиться с задержкой.
-            std::this_thread::sleep_for(kAcceptedConfirm);
-            if (const HWND hDelayedError = findErrorBox(nullptr)) {
-                closeErrorBox(hDelayedError);
-                return TryResult::Wrong;
-            }
-            if (findPasswordDialog()) {
-                return TryResult::Wrong;
-            }
-
+        // 2. Диалог закрылся. Успех — ТОЛЬКО если Word открыл документ.
+        // Отсутствие окна ошибки успехом не считается: на VM Word закрывает диалог
+        // и без всякого сообщения, и раньше это давало ложное «пароль найден».
+        if (documentAppeared(before, wordWindows(), g_documentPath)) {
             return TryResult::Accepted;
         }
+
+        // Документ не открылся. Если Word снова просит пароль — попытка не подошла;
+        // если он закрыл и диалог, и себя — перебор продолжается с переоткрытия
+        // документа (NoDialog), а не с «пароль найден».
+        if (findPasswordDialog()) {
+            return TryResult::Wrong;
+        }
+        if (!wordWindows().titles.empty()) {
+            return TryResult::Wrong; // окно Word живо, просто документ не открылся
+        }
+        return TryResult::NoDialog;
     }
 
+    // Диалог так и не закрылся: ввод не дошёл до Word. Это не успех — вызывающий
+    // увидит Timeout и попробует переоткрыть документ.
     return TryResult::Timeout;
+}
+
+std::string lastErrorText() {
+    return fromUtf16(g_lastErrorText);
+}
+
+bool runWindowSelfTest(std::ostream &out) {
+    bool ok = true;
+    const auto check = [&ok, &out](const char *name, bool got, bool expected) {
+        ok = ok && got == expected;
+        out << (got == expected ? "[ OK ]   " : "[ FAIL ] ") << name << '\n';
+    };
+
+    check("заголовок «Отчёт - Microsoft Word» — это документ",
+          looksLikeDocumentTitle(L"Отчёт - Microsoft Word"), true);
+    check("заголовок «Microsoft Word» — не документ",
+          looksLikeDocumentTitle(L"Microsoft Word"), false);
+    check("заголовок «Пароль» — не документ", looksLikeDocumentTitle(L"Пароль"),
+          false);
+
+    WordWindows before;
+    before.titles = {L"Microsoft Word"};
+
+    WordWindows accepted;
+    accepted.titles = {L"Microsoft Word", L"лаба - Microsoft Word"};
+    check("пароль верный: появился заголовок документа",
+          documentAppeared(before, accepted, L"C:\\Учебные файлы\\лаба.doc"),
+          true);
+
+    // Главный случай бага: Word закрыл диалог после неверного пароля, окно не изменилось.
+    WordWindows same = before;
+    check("пароль неверный: заголовки не изменились — НЕ успех",
+          documentAppeared(before, same, L"C:\\лаба.doc"), false);
+
+    WordWindows empty;
+    check("окон Word нет — НЕ успех", documentAppeared(before, empty, L"C:\\лаба.doc"),
+          false);
+
+    WordWindows otherDoc;
+    otherDoc.titles = {L"Другой документ - Microsoft Word"};
+    check("открылся другой документ — НЕ успех",
+          documentAppeared(before, otherDoc, L"C:\\лаба.doc"), false);
+
+    check("имя документа без каталога и расширения",
+          documentBaseName(L"C:\\dir\\лаба.DOC") == L"лаба", true);
+
+    out << (ok ? "Самопроверка решения «пароль принят» пройдена.\n"
+               : "Самопроверка решения «пароль принят» НЕ пройдена.\n");
+    return ok;
+}
+
+namespace {
+bool g_verbose = false;
+}
+
+void setVerbose(bool enabled) {
+    g_verbose = enabled;
+}
+
+bool verbose() {
+    return g_verbose;
+}
+
+void logAttempt(std::size_t attempt, const std::string &password, TryResult result) {
+    if (!g_verbose && attempt > 5 && attempt % 100 != 0) {
+        return;
+    }
+    std::string line = "  попытка " + std::to_string(attempt) + ": «" + password + "» — " +
+                       describe(result);
+    if (result == TryResult::Wrong) {
+        const std::string text = lastErrorText();
+        if (!text.empty()) {
+            line += " (" + text + ")";
+        }
+    }
+    printlnUtf8(line);
 }
 
 const char *describe(TryResult result) {
@@ -598,6 +962,23 @@ HWND reopenPasswordDialog(int) {
 
 TryResult tryPassword(const std::string &) {
     return TryResult::NoDialog;
+}
+
+std::string lastErrorText() {
+    return {};
+}
+
+void setVerbose(bool) {}
+
+bool verbose() {
+    return false;
+}
+
+void logAttempt(std::size_t, const std::string &, TryResult) {}
+
+bool runWindowSelfTest(std::ostream &out) {
+    out << "Решение «пароль принят» проверяется только в Windows-сборке.\n";
+    return true;
 }
 
 const char *describe(TryResult result) {

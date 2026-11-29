@@ -212,6 +212,7 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
 int runSelfTestMode() {
     bool ok = bf::doc::hash::runSelfTest(bf::consoleStream());
     ok = bf::crypto::runSelfTest(bf::consoleStream()) && ok;
+    ok = bf::doc::runWindowSelfTest(bf::consoleStream()) && ok;
 
     // Распознавание документа Word — по нему решается, что переоткрывать после того,
     // как Word закрыл диалог «Пароль».
@@ -298,6 +299,14 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    // --verbose: печатать каждую попытку вместе с ответом Word. Нужен, когда на VM
+    // непонятно, доходит ли ввод до диалога и что именно отвечает Word.
+    for (const std::string &arg : args) {
+        if (arg == "--verbose" || arg == "-v") {
+            bf::doc::setVerbose(true);
+        }
+    }
+
     if (firstArg == "--encoding") {
         const int result = runEncodingCheck();
         bf::pauseBeforeExit();
@@ -344,6 +353,10 @@ int main(int argc, char **argv) {
     const auto dialogGone = [](const char *reason) {
         bf::printlnUtf8("");
         bf::printlnUtf8(std::string("Перебор остановлен: ") + reason);
+        const std::string word = bf::doc::lastErrorText();
+        if (!word.empty()) {
+            bf::printlnUtf8("Word ответил: " + word);
+        }
         bf::printlnUtf8("Если пароль был верным, документ уже открылся в Word.");
     };
 

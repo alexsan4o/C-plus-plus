@@ -54,6 +54,7 @@ RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
         }
 
         const TryResult result = tryPassword(password);
+        logAttempt(static_cast<std::size_t>(attempt) + 1, password, result);
         if (result == TryResult::Accepted) {
             foundPassword = password;
             return RandResult::Found;
