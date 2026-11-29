@@ -212,6 +212,30 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
 int runSelfTestMode() {
     bool ok = bf::doc::hash::runSelfTest(bf::consoleStream());
     ok = bf::crypto::runSelfTest(bf::consoleStream()) && ok;
+
+    // Распознавание документа Word — по нему решается, что переоткрывать после того,
+    // как Word закрыл диалог «Пароль».
+    struct DocCase {
+        const char *path;
+        bool expected;
+    };
+    const DocCase cases[] = {
+        {"C:\\Учебные файлы\\лаба.doc", true},
+        {"C:\\Docs\\report.DOCX", true},
+        {"C:\\Docs\\note.rtf", true},
+        {"C:\\Docs\\template.dot", true},
+        {"C:\\Docs\\архив.zip", false},
+        {"C:\\Docs\\без расширения", false},
+        {"C:\\Word\\WINWORD.EXE", false},
+    };
+    for (const DocCase &item : cases) {
+        const bool got = bf::doc::looksLikeWordDocument(item.path);
+        ok = ok && got == item.expected;
+        bf::consoleStream() << (got == item.expected ? "[ OK ]   " : "[ FAIL ] ")
+                            << "документ Word: " << item.path << '\n';
+    }
+    bf::consoleStream() << (ok ? "Самопроверка распознавания документов пройдена.\n"
+                               : "Самопроверка распознавания документов НЕ пройдена.\n");
     return ok ? 0 : 1;
 }
 
@@ -324,9 +348,24 @@ int main(int argc, char **argv) {
     };
 
     if (!bf::doc::findPasswordDialog()) {
-        bf::printlnUtf8("Окно ввода пароля Word («Пароль») не найдено.");
-        bf::printlnUtf8(kExitHint);
-        return finish(1);
+        // Диалога нет — возможно, Word уже закрыл документ после неудачной попытки.
+        // Пробуем открыть документ заново: без этого перебирать просто некуда.
+        bf::doc::rememberPasswordDialog();
+        const std::string document = bf::doc::rememberedDocumentPath();
+        if (document.empty()) {
+            bf::printlnUtf8("Окно ввода пароля Word («Пароль») не найдено.");
+            bf::printlnUtf8(kExitHint);
+            return finish(1);
+        }
+
+        bf::printlnUtf8("Окно ввода пароля не найдено. Открываю документ заново:");
+        bf::printlnUtf8("  " + document);
+        if (bf::doc::reopenPasswordDialog() == nullptr) {
+            bf::printlnUtf8("Открыть документ заново не удалось.");
+            bf::printlnUtf8(kExitHint);
+            return finish(1);
+        }
+        bf::printlnUtf8("Документ открыт, окно «Пароль» на экране.");
     }
 
     bf::printlnUtf8("Найдено окно запроса пароля Word. Начинаю перебор.");

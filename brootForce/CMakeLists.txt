@@ -131,11 +131,16 @@ if(BROOTFORCE_HAVE_WINDOWS)
             endif()
         endif()
 
-        # --- shell32 ---------------------------------------------------------
-        # CommandLineToArgvW (bf::commandLineArgs) живёт в shell32. MinGW её сам не
-        # линкует, а без неё exe падал бы на линковке — и это выяснилось бы только
-        # при сборке под Windows, поэтому линкуем явно и всегда.
-        target_link_libraries(${target} PRIVATE shell32)
+        # --- Системные библиотеки --------------------------------------------
+        # MinGW их сам не подключает, а без них exe падал бы на линковке — и это
+        # выяснилось бы только при сборке под Windows.
+        #   shell32 — CommandLineToArgvW (bf::commandLineArgs), ShellExecuteW,
+        #             SHGetFolderPathW (переоткрытие документа в docBroot).
+        # psapi намеренно НЕ линкуется: в свежих MinGW он тянет K32*-функции из нового
+        # kernel32, которых в Windows Server 2003 нет (exe вообще не запустился бы).
+        # Список процессов и модулей берётся через Toolhelp (kernel32).
+        #   advapi32 — RegOpenKeyExW/RegQueryValueExW (список недавних документов Word).
+        target_link_libraries(${target} PRIVATE shell32 advapi32)
 
         if(BROOTFORCE_IS_MINGW)
             message(STATUS "${target}: MinGW — линкую рантайм статически, цель: Windows >= 5.2 (Server 2003)")
