@@ -645,24 +645,36 @@ bool looksLikeDocumentTitle(const std::wstring &title) {
     return !name.empty() && name != L"microsoft word" && name != L"microsoft office word";
 }
 
-// Появился ли документ: имя документа в заголовке, либо набор заголовков изменился.
+// Открылся ли документ, которому мы подбираем пароль.
+//
+// Если имя документа известно (обычный случай — Word пишет его в заголовок окна),
+// требуется именно ЭТО имя. «Появился какой-то другой заголовок» успехом не считается:
+// так программа не объявит найденным пароль, открывший не тот файл.
+// Если имя неизвестно, остаётся единственный признак — появился заголовок документа,
+// которого не было до попытки.
 bool documentAppeared(const WordWindows &before, const WordWindows &after,
                       const std::wstring &documentPath) {
+    const std::wstring name = documentBaseName(documentPath);
+
+    if (!name.empty()) {
+        for (const std::wstring &title : after.titles) {
+            if (looksLikeDocumentTitle(title) &&
+                toLowerWide(title).find(name) != std::wstring::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     for (const std::wstring &title : after.titles) {
         if (!looksLikeDocumentTitle(title)) {
             continue;
         }
-        const std::wstring name = documentBaseName(documentPath);
-        if (!name.empty() && toLowerWide(title).find(name) != std::wstring::npos) {
-            return true; // в заголовке именно наш документ
+        if (std::find(before.titles.begin(), before.titles.end(), title) == before.titles.end()) {
+            return true; // заголовок документа появился только сейчас
         }
     }
-
-    if (after.titles.empty()) {
-        return false;
-    }
-    return after.titles != before.titles &&
-           std::any_of(after.titles.begin(), after.titles.end(), looksLikeDocumentTitle);
+    return false;
 }
 
 bool looksLikeWordDocument(const std::string &pathUtf8) {
