@@ -733,6 +733,25 @@ std::wstring g_documentPath;
 // Что запомнили: путь или только имя файла из заголовка.
 bool g_haveDocumentPath = false;
 
+
+// Запоминает текст сообщения Word (и путь к документу из него), затем закрывает окно
+// и ждёт, что оно исчезло: иначе следующий пароль уходит в заблокированный диалог.
+void noteErrorBox(HWND hError) {
+    const std::wstring text = messageBoxText(hError);
+    if (!text.empty()) {
+        g_lastErrorText = text;
+        // Word сам пишет путь к документу в сообщении об ошибке — берём его,
+        // если другими способами путь определить не удалось.
+        if (g_documentPath.empty()) {
+            const std::wstring fromText = extractDocumentPathFromText(text);
+            if (!fromText.empty()) {
+                g_documentPath = fromText;
+            }
+        }
+    }
+    closeErrorBoxAndWait(hError);
+}
+
 } // namespace
 
 // Все видимые окна Word верхнего уровня и их заголовки.
@@ -1035,28 +1054,6 @@ TryResult tryPassword(const std::string &password) {
     // переоткроет документ и продолжит перебор с этого же пароля.
     return TryResult::DialogClosed;
 }
-
-namespace {
-
-// Запоминает текст сообщения Word (и путь к документу из него), затем закрывает окно
-// и ждёт, что оно исчезло: иначе следующий пароль уходит в заблокированный диалог.
-void noteErrorBox(HWND hError) {
-    const std::wstring text = messageBoxText(hError);
-    if (!text.empty()) {
-        g_lastErrorText = text;
-        // Word сам пишет путь к документу в сообщении об ошибке — берём его,
-        // если другими способами путь определить не удалось.
-        if (g_documentPath.empty()) {
-            const std::wstring fromText = extractDocumentPathFromText(text);
-            if (!fromText.empty()) {
-                g_documentPath = fromText;
-            }
-        }
-    }
-    closeErrorBoxAndWait(hError);
-}
-
-} // namespace
 
 std::string lastErrorText() {
     return fromUtf16(g_lastErrorText);
