@@ -194,7 +194,9 @@ bool messageBoxShapeLooksLikeError(const wchar_t *className, int buttonCount,
     if (hasInputField) {
         return false; // диалог «Пароль» или поле «Введите вопрос»
     }
-    return buttonCount >= 1;
+    // Кнопок от одной до шести: у сообщения Word это OK (иногда ещё «Показать
+    // справку >>»). Больше — это уже диалог выбора файла или свойств, не сообщение.
+    return buttonCount >= 1 && buttonCount <= 6;
 }
 
 // Кнопки и поля ввода в окне — считаются один раз, для диагностики и решения.
