@@ -178,9 +178,7 @@ if(BROOTFORCE_HAVE_WINDOWS)
                 -DTARGET_FILE=$<TARGET_FILE:${target}>
                 -DTARGET_NAME=${target}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_exe.cmake"
-                COMMAND ${CMAKE_COMMAND} -E remove -f "$<TARGET_FILE:${target}>"
-                COMMENT "Проверяю, что ${target} — 32-битный Windows PE под Windows 5.2"
-                COMMAND_EXPAND_LISTS)
+                COMMENT "Проверяю, что ${target} — 32-битный Windows PE под Windows 5.2")
     endforeach()
 
     # Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.

@@ -86,6 +86,8 @@ math(EXPR _subsystem_minor_offset "${_subsystem_version_offset} + 2")
 _bf_read_uint("${TARGET_FILE}" ${_subsystem_version_offset} 2 _subsys_major)
 _bf_read_uint("${TARGET_FILE}" ${_subsystem_minor_offset} 2 _subsys_minor)
 if(_subsys_major GREATER 5)
+    message(STATUS "${TARGET_NAME}: УДАЛЯЮ негодный exe — ${TARGET_FILE}")
+    file(REMOVE "${TARGET_FILE}")
     message(FATAL_ERROR
             "${TARGET_NAME}: exe требует Windows ${_subsys_major}.${_subsys_minor} "
             "(в заголовке PE), а на Windows Server 2003 (NT 5.2) он не запустится.\n"
@@ -226,6 +228,8 @@ endforeach()
 if(_bad_runtime_found)
     list(REMOVE_DUPLICATES _bad_runtime_found)
     string(REPLACE ";" ", " _bad_list "${_bad_runtime_found}")
+    message(STATUS "${TARGET_NAME}: УДАЛЯЮ негодный exe — ${TARGET_FILE}")
+    file(REMOVE "${TARGET_FILE}")
     message(FATAL_ERROR
             "${TARGET_NAME}: exe импортирует внешний рантайм: ${_bad_list}.\n"
             "На чистой Windows Server 2003 таких DLL нет, программа не запустится.\n"
