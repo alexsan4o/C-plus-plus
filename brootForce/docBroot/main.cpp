@@ -11,6 +11,7 @@
 // файлам на виртуальной машине.
 //
 
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -192,6 +193,36 @@ int runHashMode(const std::string &filePath, bool bruteForce, int minLength, int
                         std::to_string(dictionary.size()) + " слов)");
     } else {
         bf::printlnUtf8("Словарь не найден, проверяю только перебор.");
+    }
+
+    // --- Маска «Фамилия + 4 цифры» по хэшу --------------------------------
+    // Именно этот шаблон задан в лабораторной. По хэшу он считается за секунды
+    // (20 000 вариантов), через окно Word — часы, поэтому пробуем здесь и всегда.
+    {
+        bf::printlnUtf8("");
+        bf::printlnUtf8("Маска «Фамилия + 4 цифры» (по хэшу)...");
+
+        const std::vector<std::string> surnames = {"Tugovikov", "Svetov", "Иванов", "Петров"};
+        std::uint64_t maskAttempts = 0;
+
+        for (const std::string &surname : surnames) {
+            const std::string base = bf::doc::formatBase(surname);
+            for (int number = 0; number <= 9999; ++number) {
+                char digits[5] = {};
+                std::snprintf(digits, sizeof(digits), "%04d", number);
+                const std::string candidate = base + digits;
+                ++maskAttempts;
+
+                if (bf::doc::hash::verifyPassword(info, candidate)) {
+                    bf::printlnUtf8("");
+                    bf::printlnUtf8("Пароль найден по маске: " + candidate);
+                    bf::printlnUtf8("Проверено вариантов: " + std::to_string(maskAttempts));
+                    return 0;
+                }
+            }
+        }
+
+        bf::printlnUtf8("  проверено " + std::to_string(maskAttempts) + " вариантов — не подошло");
     }
 
     bf::doc::hash::BruteOptions options;
