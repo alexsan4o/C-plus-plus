@@ -168,15 +168,19 @@ if(BROOTFORCE_HAVE_WINDOWS)
     message(STATUS "brootForce: собираю .exe под Windows >= 5.2 (Server 2003 / XP x64)")
 
     # --- Жёсткая проверка результата -----------------------------------------
-    # 1) расширение .exe; 2) файл — настоящий PE (MZ), а не ELF; 3) 32-битный,
-    # потому что 64-битный exe на Server 2003 x86 не запустится.
+    # check_exe.cmake проверяет: расширение .exe, сигнатуру PE, i386 (не x64),
+    # версию подсистемы не выше 5.2 и отсутствие внешнего рантайма в таблице импорта.
+    # При ошибке файл УДАЛЯЕТСЯ: иначе в каталоге сборки оставался бы заведомо негодный
+    # exe, и его можно было бы случайно скопировать на VM (ровно так уже было).
     foreach(target docBroot mdbBroot)
         add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND ${CMAKE_COMMAND}
                 -DTARGET_FILE=$<TARGET_FILE:${target}>
                 -DTARGET_NAME=${target}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_exe.cmake"
-                COMMENT "Проверяю, что ${target} — 32-битный Windows PE")
+                COMMAND ${CMAKE_COMMAND} -E remove -f "$<TARGET_FILE:${target}>"
+                COMMENT "Проверяю, что ${target} — 32-битный Windows PE под Windows 5.2"
+                COMMAND_EXPAND_LISTS)
     endforeach()
 
     # Словарь должен лежать рядом с docBroot.exe, а не только в исходниках.
