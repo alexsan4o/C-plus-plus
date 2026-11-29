@@ -137,7 +137,7 @@ bf::doc::MaskResult tryMask(const std::vector<std::string> &surnames,
 // Выводит справку по режиму подбора по хэшу.
 void printHashHelp() {
     bf::printlnUtf8("Использование:");
-    bf::printlnUtf8("  docBroot                       — подбор через окно Word (интерактивно)");
+    bf::printlnUtf8("  docBroot                       — сначала хэш из файла, затем окно Word");
     bf::printlnUtf8("  docBroot <файл.doc>            — подбор по хэшу из файла, только словарь");
     bf::printlnUtf8("  docBroot --hash <файл.doc>     — то же самое");
     bf::printlnUtf8("  docBroot --brute <файл.doc> [min] [max]");
@@ -147,6 +147,11 @@ void printHashHelp() {
     bf::printlnUtf8("");
     bf::printlnUtf8("Поддерживаются .doc Word 97 (RC4/MD5) и Word 2000-2003 (RC4 CryptoAPI/SHA-1).");
     bf::printlnUtf8("Word при этом не нужен: пароль проверяется по verifier'у из самого файла.");
+    bf::printlnUtf8("");
+    bf::printlnUtf8("Порядок в режиме по умолчанию: 0) подбор по хэшу из файла (быстро, без Word),");
+    bf::printlnUtf8("1-3) если не нашлось — перебор через окно Word (словарь, случайные, маска).");
+    bf::printlnUtf8("Word закрывает документ после первого неверного пароля, поэтому начинать с");
+    bf::printlnUtf8("файла надёжнее: там ограничений Word нет.");
 }
 
 // Подбор по хэшу из файла: быстро, без Word.
@@ -337,18 +342,18 @@ int main(int argc, char **argv) {
         return result;
     }
 
+    // Единая точка выхода: любой метод может сообщить, что диалог исчез.
+    const auto finish = [](int code) {
+        bf::pauseBeforeExit();
+        return code;
+    };
+
     if (!firstArg.empty() && firstArg[0] != '-') {
         // Имя файла без ключа — сразу подбор по хэшу.
         const int result = runHashMode(firstArg, false, 0, 0);
         bf::pauseBeforeExit(true);
         return result;
     }
-
-    // Единая точка выхода: любой метод может сообщить, что диалог исчез.
-    const auto finish = [](int code) {
-        bf::pauseBeforeExit();
-        return code;
-    };
 
     const auto dialogGone = [](const char *reason) {
         bf::printlnUtf8("");
@@ -360,6 +365,28 @@ int main(int argc, char **argv) {
         bf::printlnUtf8("Если пароль был верным, документ уже открылся в Word.");
     };
 
+    // --- Шаг 0: подбор по хэшу из файла --------------------------------------
+    // Делаем это ПЕРВЫМ: проверка идёт по verifier'у внутри самого .doc, Word не нужен,
+    // окна не участвуют — и никакие выходки Word (закрытие диалога после первого
+    // пароля, сообщения об ошибке, счётчик попыток) не мешают. Если пароль лежит в
+    // словаре, он находится за миллисекунды ещё до всякой работы с окнами.
+    {
+        bf::doc::rememberPasswordDialog();
+        const std::string candidateDocument = bf::doc::rememberedDocumentPath();
+        if (!candidateDocument.empty()) {
+            bf::printlnUtf8("Документ: " + candidateDocument);
+            bf::printlnUtf8("");
+            bf::printlnUtf8("0/3 Быстрая проверка по хэшу из файла (Word не нужен)...");
+            const int hashResult = runHashMode(candidateDocument, false, 0, 0);
+            if (hashResult == 0) {
+                return finish(0); // пароль найден по хэшу
+            }
+            bf::printlnUtf8("");
+            bf::printlnUtf8("По хэшу не нашлось — перехожу к подбору через окно Word.");
+            bf::printlnUtf8("");
+        }
+    }
+
     // Путь к документу запоминаем СРАЗУ, пока диалог «Пароль» на экране: потом Word
     // может закрыть диалог и документ, и восстанавливать связь будет нечем.
     // Раньше rememberPasswordDialog() вызывался только когда окна уже не было — то есть
@@ -368,6 +395,8 @@ int main(int argc, char **argv) {
     bf::doc::rememberPasswordDialog();
     if (bf::doc::rememberedDocumentPath().empty()) {
         bf::printlnUtf8("Документ не определён — переоткрыть его после закрытия окна не получится.");
+        bf::printlnUtf8("Что проверено:");
+        bf::printlnUtf8(bf::doc::describeDocumentSearch());
         bf::printlnUtf8("Если окно «Пароль» закрывается после первой попытки, запустите заново то, что");
         bf::printlnUtf8("уже умеет подбирать без Word (быстро и без окон):");
         bf::printlnUtf8("  docBroot \"путь\\к\\документу.doc\"");
