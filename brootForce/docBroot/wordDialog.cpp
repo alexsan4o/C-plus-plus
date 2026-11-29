@@ -487,28 +487,47 @@ bool closeErrorBoxAndWait(HWND hErrorBox, int timeoutMs = 2000) {
 }
 
 // Текст сообщения Word (для журнала и определения причины).
+// Текст сообщения Word. В Word 2003 текст лежит не в Static, а в RichEdit/Edit-поле,
+// поэтому читаем ВСЕ дочерние окна подряд, а не только Static: иначе остаётся один
+// заголовок («Microsoft Office Word»), из которого путь к документу не достать.
+struct MessageBoxTextDump {
+    std::wstring text;
+};
+
+BOOL CALLBACK collectMessageBoxChildText(HWND child, LPARAM param) {
+    auto *state = reinterpret_cast<MessageBoxTextDump *>(param);
+
+    const int length = GetWindowTextLengthW(child);
+    if (length <= 0) {
+        return TRUE;
+    }
+
+    std::wstring line(static_cast<std::size_t>(length) + 1, L'\0');
+    GetWindowTextW(child, &line[0], length + 1);
+    line.resize(static_cast<std::size_t>(length));
+    if (line.empty()) {
+        return TRUE;
+    }
+
+    state->text += L" ";
+    state->text += line;
+    return TRUE;
+}
+
+// Текст сообщения Word. В Word 2003 текст лежит не в Static, а в поле RichEdit/Edit,
+// поэтому читаем ВСЕ дочерние окна подряд: иначе остаётся один заголовок
+// («Microsoft Office Word»), и путь к документу из текста не достать.
 std::wstring messageBoxText(HWND hErrorBox) {
-    std::wstring all;
+    MessageBoxTextDump dump;
 
     wchar_t caption[256] = {};
     if (GetWindowTextW(hErrorBox, caption, 256) > 0) {
-        all += caption;
+        dump.text += caption;
     }
 
-    for (HWND child = FindWindowExW(hErrorBox, nullptr, L"Static", nullptr); child != nullptr;
-         child = FindWindowExW(hErrorBox, child, L"Static", nullptr)) {
-        const int length = GetWindowTextLengthW(child);
-        if (length <= 0) {
-            continue;
-        }
-        std::wstring line(static_cast<std::size_t>(length) + 1, L'\0');
-        GetWindowTextW(child, &line[0], length + 1);
-        line.resize(static_cast<std::size_t>(length));
-        all += L" ";
-        all += line;
-    }
-
-    return all;
+    EnumChildWindows(hErrorBox, collectMessageBoxChildText,
+                     reinterpret_cast<LPARAM>(&dump));
+    return dump.text;
 }
 
 // Поле ввода пароля: в разных версиях Word это RichEdit20W или EDTBX.
@@ -768,6 +787,53 @@ std::wstring lastRecentDocument() {
         RegCloseKey(key);
     }
     return std::wstring();
+}
+
+// Документы Word, лежащие рядом с программой (в каталоге docBroot.exe) и в текущем
+// каталоге. На VM программу запускают прямо из build32, и учебный документ часто
+// лежит там же. Если документ один — это почти наверняка он; если несколько,
+// предпочитаем тот, чьё имя совпадает с именем exe (docBroot.exe -> docBroot.doc).
+std::vector<std::wstring> documentsNearExe() {
+    std::vector<std::wstring> dirs;
+    wchar_t buffer[MAX_PATH] = {};
+
+    if (GetModuleFileNameW(nullptr, buffer, MAX_PATH) > 0) {
+        std::wstring exePath(buffer);
+        const std::size_t pos = exePath.find_last_of(L"\\/");
+        if (pos != std::wstring::npos) {
+            dirs.push_back(exePath.substr(0, pos));
+        }
+    }
+    if (GetCurrentDirectoryW(MAX_PATH, buffer) > 0) {
+        dirs.push_back(buffer);
+    }
+
+    std::vector<std::wstring> found;
+    for (const std::wstring &dir : dirs) {
+        WIN32_FIND_DATAW data{};
+        const HANDLE search = FindFirstFileW((dir + L"\\*.doc*").c_str(), &data);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    continue;
+                }
+                const std::wstring path = dir + L"\\" + data.cFileName;
+                if (hasDocumentExtension(path)) {
+                    found.push_back(path);
+                }
+            } while (FindNextFileW(search, &data));
+            FindClose(search);
+        }
+    }
+
+    // Повторы убираем, порядок сохраняем.
+    std::vector<std::wstring> unique;
+    for (const std::wstring &path : found) {
+        if (std::find(unique.begin(), unique.end(), path) == unique.end()) {
+            unique.push_back(path);
+        }
+    }
+    return unique;
 }
 
 // Ищет файл с таким именем рядом с exe, в текущем каталоге и в «Моих документах».
@@ -1040,11 +1106,59 @@ void rememberPasswordDialog() {
         return;
     }
 
-    // 5. Ничего нового не нашли — оставляем то, что знали раньше.
+    // 5. Документ рядом с программой (частый случай на VM: запуск из build32).
+    const std::vector<std::wstring> nearby = documentsNearExe();
+    if (nearby.size() == 1) {
+        g_documentPath = nearby.front();
+        g_haveDocumentPath = true;
+        return;
+    }
+    if (nearby.size() > 1) {
+        wchar_t exeBuffer[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exeBuffer, MAX_PATH) > 0) {
+            const std::wstring exeName = documentBaseName(exeBuffer);
+            for (const std::wstring &path : nearby) {
+                if (documentBaseName(path) == exeName) {
+                    g_documentPath = path;
+                    g_haveDocumentPath = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    // 6. Ничего нового не нашли — оставляем то, что знали раньше.
     if (!known.empty()) {
         g_documentPath = known;
         g_haveDocumentPath = true;
     }
+}
+
+// Что удалось выяснить о документе — для журнала. По этим строкам видно, какой
+// источник не сработал, и не приходится гадать.
+std::string describeDocumentSearch() {
+    std::string text;
+
+    const std::vector<DocCandidate> modules = openDocumentsOfWord();
+    text += "    документов в памяти Word: " + std::to_string(modules.size()) + "\n";
+    for (const DocCandidate &candidate : modules) {
+        text += "      " + fromUtf16(candidate.path) + "\n";
+    }
+
+    const std::wstring title = wordWindowTitle();
+    text += "    заголовок окна Word: \"" + fromUtf16(title) + "\"\n";
+
+    const std::wstring recent = lastRecentDocument();
+    text += "    последний из File MRU: " +
+            (recent.empty() ? std::string("(нет)") : fromUtf16(recent)) + "\n";
+
+    const std::vector<std::wstring> nearby = documentsNearExe();
+    text += "    .doc рядом с программой: " + std::to_string(nearby.size()) + "\n";
+    for (const std::wstring &path : nearby) {
+        text += "      " + fromUtf16(path) + "\n";
+    }
+
+    return text;
 }
 
 std::string rememberedDocumentPath() {
@@ -1380,6 +1494,10 @@ bool runWindowSelfTest(std::ostream &out) {
 }
 
 std::string describeWordDialogs() {
+    return {};
+}
+
+std::string describeDocumentSearch() {
     return {};
 }
 

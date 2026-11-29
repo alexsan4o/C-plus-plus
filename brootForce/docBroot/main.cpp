@@ -395,6 +395,8 @@ int main(int argc, char **argv) {
     bf::doc::rememberPasswordDialog();
     if (bf::doc::rememberedDocumentPath().empty()) {
         bf::printlnUtf8("Документ не определён — переоткрыть его после закрытия окна не получится.");
+        bf::printlnUtf8("Что проверено:");
+        bf::printlnUtf8(bf::doc::describeDocumentSearch());
         bf::printlnUtf8("Если окно «Пароль» закрывается после первой попытки, запустите заново то, что");
         bf::printlnUtf8("уже умеет подбирать без Word (быстро и без окон):");
         bf::printlnUtf8("  docBroot \"путь\\к\\документу.doc\"");

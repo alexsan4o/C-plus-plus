@@ -76,6 +76,10 @@ const char *describe(TryResult result);
 // проверки и печатают результат; вызывается из --selftest (в CI это Windows-раннер).
 bool runWindowSelfTest(std::ostream &out);
 
+// Что удалось выяснить о документе: содержимое памяти Word, заголовок окна, File MRU,
+// файлы .doc рядом с программой. Печатается, когда документ определить не удалось.
+std::string describeDocumentSearch();
+
 // Перечисляет диалоги Word, которые видит программа (класс, заголовок, кнопки, поле
 // ввода, видимость). Нужно для диагностики, когда сообщение Word не распознаётся.
 std::string describeWordDialogs();
