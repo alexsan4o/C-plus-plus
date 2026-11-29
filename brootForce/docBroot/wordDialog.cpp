@@ -52,7 +52,7 @@ namespace {
 constexpr auto kWaitAfterSubmit = std::chrono::milliseconds(3000);
 // Сколько ждать сообщение об ошибке ПОСЛЕ того, как диалог закрылся: на VM Word
 // показывает его с задержкой (раньше программа успевала решить, что ошибки нет).
-constexpr auto kWaitErrorAfterClose = std::chrono::milliseconds(2500);
+constexpr auto kWaitErrorAfterClose = std::chrono::milliseconds(6000);
 // Период опроса состояния окон.
 constexpr auto kPollInterval = std::chrono::milliseconds(50);
 // Сколько дать Word на появление окна ошибки после закрытия диалога.
@@ -431,20 +431,6 @@ bool closeErrorBoxAndWait(HWND hErrorBox, int timeoutMs = 2000) {
     return !IsWindow(hErrorBox);
 }
 
-void dismissStaleErrorBoxes() {
-    for (int round = 0; round < 4; ++round) {
-        const HWND hError = findErrorBox(findPasswordDialog());
-        if (!hError) {
-            return;
-        }
-        if (closeErrorBoxAndWait(hError)) {
-            // Заодно забираем текст: по нему в журнале видно, что ответил Word.
-            // (Текст читается до закрытия в tryPassword, здесь он не нужен.)
-            std::this_thread::sleep_for(kPollInterval);
-        }
-    }
-}
-
 // Текст сообщения Word (для журнала и определения причины).
 std::wstring messageBoxText(HWND hErrorBox) {
     std::wstring all;
@@ -766,15 +752,14 @@ bool openDocumentWithWord(const std::wstring &path) {
     return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
-// Текст последнего сообщения Word об ошибке — печатается в журнале, чтобы на VM было
-// видно, что именно ответил Word (в том числе «слишком много неверных паролей»).
-std::wstring g_lastErrorText;
-
 // Документ, к которому относится открытый диалог «Пароль».
 std::wstring g_documentPath;
 // Что запомнили: путь или только имя файла из заголовка.
 bool g_haveDocumentPath = false;
 
+// Текст последнего сообщения Word об ошибке — печатается в журнале, чтобы на VM было
+// видно, что именно ответил Word (в том числе «слишком много неверных паролей»).
+std::wstring g_lastErrorText;
 
 // Запоминает текст сообщения Word (и путь к документу из него), затем закрывает окно
 // и ждёт, что оно исчезло: иначе следующий пароль уходит в заблокированный диалог.
@@ -793,6 +778,22 @@ void noteErrorBox(HWND hError) {
     }
     closeErrorBoxAndWait(hError);
 }
+
+// Убирает окна-сообщения, оставшиеся от прошлых попыток, и попутно забирает из них
+// текст: Word пишет там путь к документу, даже если окно висит с прошлого раза.
+void dismissStaleErrorBoxes() {
+    for (int round = 0; round < 4; ++round) {
+        const HWND hError = findErrorBox(findPasswordDialog());
+        if (!hError) {
+            return;
+        }
+
+        noteErrorBox(hError); // текст -> g_lastErrorText, путь -> g_documentPath, затем закрыть
+        std::this_thread::sleep_for(kPollInterval);
+    }
+}
+
+
 
 } // namespace
 
@@ -969,9 +970,15 @@ void rememberPasswordDialog() {
         return;
     }
 
-    // 4. Путь из сообщения Word об ошибке («Не удается открыть документ.
-    //    (C:\...\Зашифрован.doc)»): Word пишет его сам, когда документ не открылся.
-    const std::wstring fromError = extractDocumentPathFromText(g_lastErrorText);
+    // 4. Путь из сообщения Word об ошибке. Сначала — из уже висящего окна: Word мог
+    //    показать ошибку до запуска программы, и тогда в g_lastErrorText пусто.
+    std::wstring fromError;
+    if (const HWND hVisibleError = findErrorBox(nullptr)) {
+        fromError = extractDocumentPathFromText(messageBoxText(hVisibleError));
+    }
+    if (fromError.empty()) {
+        fromError = extractDocumentPathFromText(g_lastErrorText);
+    }
     if (!fromError.empty()) {
         g_documentPath = fromError;
         g_haveDocumentPath = true;
