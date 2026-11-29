@@ -83,9 +83,17 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
 {
     foundPassword.clear();
 
+    // Запоминаем документ, пока диалог на экране: если Word его закроет, его надо
+    // будет открыть заново, иначе перебирать пароли станет некуда.
+    rememberPasswordDialog();
+
     if (!findPasswordDialog()) {
         return BaseResult::NoDialog;
     }
+
+    // Сколько раз за один проход пробовали переоткрыть документ — чтобы не зациклиться,
+    // если Word вообще отказывается показывать диалог.
+    int reopenAttempts = 0;
 
     std::unordered_set<std::string> tried;
     std::size_t attempts = 0;
@@ -107,10 +115,18 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
                     return BaseResult::Found;
                 }
 
+                // Окно закрылось или Word не ответил: не сдаёмся сразу — открываем
+                // документ заново и продолжаем перебор с того же места.
                 if (result == TryResult::NoDialog || result == TryResult::Timeout) {
-                    printlnUtf8("");
-                    printlnUtf8(std::string("  ") + describe(result));
-                    return BaseResult::NotFound;
+                    if (reopenAttempts >= 3 || reopenPasswordDialog() == nullptr) {
+                        printlnUtf8("");
+                        printlnUtf8(std::string("  ") + describe(result));
+                        return BaseResult::NotFound;
+                    }
+                    ++reopenAttempts;
+                    printlnUtf8(std::string("  ") + describe(result) +
+                                " — открываю документ заново: " +
+                                rememberedDocumentPath());
                 }
 
                 // Прогресс печатаем не каждой попыткой, иначе консоль «залипает».
