@@ -50,13 +50,14 @@ namespace {
 
 // Сколько ждать реакции Word на введённый пароль.
 constexpr auto kWaitAfterSubmit = std::chrono::milliseconds(3000);
+// Сколько ждать сообщение об ошибке ПОСЛЕ того, как диалог закрылся: на VM Word
+// показывает его с задержкой (раньше программа успевала решить, что ошибки нет).
+constexpr auto kWaitErrorAfterClose = std::chrono::milliseconds(2500);
 // Период опроса состояния окон.
 constexpr auto kPollInterval = std::chrono::milliseconds(50);
 // Сколько дать Word на появление окна ошибки после закрытия диалога.
-constexpr auto kErrorBoxGrace = std::chrono::milliseconds(250);
 // Word может гасить окно ошибки дольше, чем закрывается диалог, поэтому после успеха
 // выжидаем дополнительно и проверяем ещё раз.
-constexpr auto kAcceptedConfirm = std::chrono::milliseconds(300);
 
 
 // «Пароль неверный» Word показывает модальным диалогом с одной кнопкой OK. Заголовок
@@ -102,6 +103,38 @@ std::wstring extractDocumentPathFromText(const std::wstring &text) {
     const std::wstring lower = toLowerWide(text);
     const wchar_t *const kExtensions[] = {L".docx", L".docm", L".dotx", L".doc", L".rtf", L".dot"};
 
+    // Собираем ВСЕ хвосты найденных расширений, а затем перебираем их от самого
+    // длинного: иначе «.docx» обрезалось бы до «.doc». Если путь только один
+    // (обычный случай), перебор просто вернёт его.
+    struct Hit {
+        std::size_t end;   // позиция сразу за расширением
+        std::size_t begin; // начало найденного расширения (для отсечения «.doc» в «.docx»)
+    };
+    std::vector<Hit> hits;
+
+    for (const wchar_t *ext : kExtensions) {
+        const std::size_t extLength = wcslen(ext);
+        for (std::size_t pos = lower.find(ext); pos != std::wstring::npos;
+             pos = lower.find(ext, pos + 1)) {
+            const std::size_t end = pos + extLength;
+            if (end > lower.size()) {
+                continue;
+            }
+            if (end < lower.size() && iswalnum(lower[end])) {
+                continue; // «.doc» внутри «.docx»
+            }
+            hits.push_back(Hit{end, pos});
+        }
+    }
+
+    if (hits.empty()) {
+        return std::wstring();
+    }
+
+    // Перебираем от самого длинного варианта (последнего хвоста).
+    std::sort(hits.begin(), hits.end(),
+              [](const Hit &a, const Hit &b) { return a.end > b.end; });
+
     const auto isPathChar = [](wchar_t ch) {
         switch (ch) {
         case L'(':
@@ -123,45 +156,32 @@ std::wstring extractDocumentPathFromText(const std::wstring &text) {
         }
     };
 
-    for (const wchar_t *ext : kExtensions) {
-        const std::size_t extLength = wcslen(ext);
+    for (const Hit &hit : hits) {
+        // Начало пути — ближайший шаблон «X:\» перед расширением. Он спасает пути
+        // с пробелами («Рабочий стол») и отсекает текст перед путём.
+        std::size_t start = std::wstring::npos;
+        for (std::size_t i = hit.begin; i-- > 0;) {
+            if (i + 2 < hit.begin + 1 && lower[i + 1] == L':' && lower[i + 2] == L'\\' &&
+                iswalpha(lower[i])) {
+                start = i;
+                break;
+            }
+            if (i == 0) {
+                break;
+            }
+        }
 
-        for (std::size_t pos = lower.find(ext); pos != std::wstring::npos;
-             pos = lower.find(ext, pos + 1)) {
-            const std::size_t end = pos + extLength;
-            if (end >= lower.size()) {
-                continue;
+        if (start == std::wstring::npos) {
+            // Шаблона нет — берём от разделителя (относительный путь).
+            start = hit.begin;
+            while (start > 0 && isPathChar(lower[start - 1])) {
+                --start;
             }
-            // За расширением не должно идти буквы или цифры: иначе «.doc» поймается
-            // внутри «.docx».
-            if (iswalnum(lower[end])) {
-                continue;
-            }
+        }
 
-            // Ближайший шаблон «X:\» перед расширением — начало пути.
-            std::size_t start = std::wstring::npos;
-            for (std::size_t i = pos; i + 2 < lower.size(); --i) {
-                if (lower[i + 1] == L':' && lower[i + 2] == L'\\' && iswalpha(lower[i])) {
-                    start = i;
-                    break;
-                }
-                if (i == 0) {
-                    break;
-                }
-            }
-
-            if (start == std::wstring::npos) {
-                // Шаблона нет — берём от разделителя (для относительных путей).
-                start = pos;
-                while (start > 0 && isPathChar(lower[start - 1])) {
-                    --start;
-                }
-            }
-
-            std::wstring path = text.substr(start, end - start);
-            if (!path.empty()) {
-                return path;
-            }
+        std::wstring path = text.substr(start, hit.end - start);
+        if (!path.empty()) {
+            return path;
         }
     }
 
@@ -949,7 +969,7 @@ HWND findPasswordDialog() {
 TryResult tryPassword(const std::string &password) {
     const HWND hDialog = findPasswordDialog();
     if (!hDialog) {
-        return TryResult::NoDialog; // окно уже закрыто, вводить некуда
+        return TryResult::NoDialog; // окна нет вовсе — вводить некуда
     }
 
     // Снимок окон Word «до» попытки: после верного пароля Word откроет документ
@@ -961,29 +981,15 @@ TryResult tryPassword(const std::string &password) {
 
     submitPassword(hDialog, password);
 
-    const auto deadline = std::chrono::steady_clock::now() + kWaitAfterSubmit;
+    const auto submitDeadline = std::chrono::steady_clock::now() + kWaitAfterSubmit;
     bool dialogWasClosed = false;
 
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (std::chrono::steady_clock::now() < submitDeadline) {
         std::this_thread::sleep_for(kPollInterval);
 
-        // 1. Сообщение Word — это ответ «пароль неверный». Запоминаем текст
-        // (на VM видно, что именно ответил Word), закрываем окно и ЖДЁМ, что оно
-        // исчезло: иначе следующий пароль уходит в заблокированный диалог.
+        // 1. Сообщение Word — ответ «пароль неверный».
         if (const HWND hError = findErrorBox(IsWindow(hDialog) ? hDialog : nullptr)) {
-            const std::wstring text = messageBoxText(hError);
-            if (!text.empty()) {
-                g_lastErrorText = text;
-                // Word сам пишет путь к документу в сообщении об ошибке — берём его,
-                // если другими способами путь определить не удалось.
-                if (g_documentPath.empty()) {
-                    const std::wstring fromText = extractDocumentPathFromText(text);
-                    if (!fromText.empty()) {
-                        g_documentPath = fromText;
-                    }
-                }
-            }
-            closeErrorBoxAndWait(hError);
+            noteErrorBox(hError);
             return TryResult::Wrong;
         }
 
@@ -993,24 +999,64 @@ TryResult tryPassword(const std::string &password) {
         dialogWasClosed = true;
 
         // 2. Диалог закрылся. Успех — ТОЛЬКО если Word открыл документ.
-        // Отсутствие окна ошибки успехом не считается: на VM Word закрывает диалог
-        // и без всякого сообщения, и раньше это давало ложное «пароль найден».
         if (documentAppeared(before, wordWindows(), g_documentPath)) {
             return TryResult::Accepted;
         }
-
-        // 3. Word снова просит пароль (например, свернул документ) — не подошёл.
-        if (findPasswordDialog()) {
-            return TryResult::Wrong;
-        }
-
-        // 4. Документ не открылся, и Word закрыл диалог. Это НЕ успех: вызывающий
-        // переоткроет документ и продолжит перебор с этого же пароля.
         break;
     }
 
-    return dialogWasClosed ? TryResult::NoDialog : TryResult::Timeout;
+    if (!dialogWasClosed) {
+        // Диалог не закрылся: ввод не дошёл до Word. Это не успех.
+        return TryResult::Timeout;
+    }
+
+    // 3. Диалог закрылся, документ не открылся. НЕ выходим сразу: на VM Word
+    // показывает сообщение об ошибке С ЗАДЕРЖКОЙ — уже после того, как диалог
+    // исчез (ровно из-за этого сообщение оставалось на экране, а программа
+    // сообщала «окно ввода пароля не найдено»). Ждём сообщение или повторный
+    // запрос пароля.
+    const auto closeDeadline = std::chrono::steady_clock::now() + kWaitErrorAfterClose;
+    while (std::chrono::steady_clock::now() < closeDeadline) {
+        std::this_thread::sleep_for(kPollInterval);
+
+        if (const HWND hError = findErrorBox()) {
+            noteErrorBox(hError);
+            return TryResult::Wrong;
+        }
+
+        if (HWND again = findPasswordDialog()) {
+            // Word снова просит пароль — попытка не подошла, можно продолжать сразу.
+            (void)again;
+            return TryResult::Wrong;
+        }
+    }
+
+    // Сообщения так и не было, документ не открылся. Это НЕ успех: вызывающий
+    // переоткроет документ и продолжит перебор с этого же пароля.
+    return TryResult::DialogClosed;
 }
+
+namespace {
+
+// Запоминает текст сообщения Word (и путь к документу из него), затем закрывает окно
+// и ждёт, что оно исчезло: иначе следующий пароль уходит в заблокированный диалог.
+void noteErrorBox(HWND hError) {
+    const std::wstring text = messageBoxText(hError);
+    if (!text.empty()) {
+        g_lastErrorText = text;
+        // Word сам пишет путь к документу в сообщении об ошибке — берём его,
+        // если другими способами путь определить не удалось.
+        if (g_documentPath.empty()) {
+            const std::wstring fromText = extractDocumentPathFromText(text);
+            if (!fromText.empty()) {
+                g_documentPath = fromText;
+            }
+        }
+    }
+    closeErrorBoxAndWait(hError);
+}
+
+} // namespace
 
 std::string lastErrorText() {
     return fromUtf16(g_lastErrorText);
@@ -1130,6 +1176,8 @@ const char *describe(TryResult result) {
         return "окно ввода пароля не найдено";
     case TryResult::Timeout:
         return "Word не ответил за отведённое время";
+    case TryResult::DialogClosed:
+        return "окно ввода пароля закрылось после ввода";
     }
     return "неизвестный результат";
 }
@@ -1201,6 +1249,8 @@ const char *describe(TryResult result) {
         return "окно ввода пароля не найдено";
     case TryResult::Timeout:
         return "Word не ответил за отведённое время";
+    case TryResult::DialogClosed:
+        return "окно ввода пароля закрылось после ввода";
     }
     return "неизвестный результат";
 }

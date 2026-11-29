@@ -84,8 +84,12 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
     foundPassword.clear();
 
     // Запоминаем документ, пока диалог на экране: если Word его закроет, его надо
-    // будет открыть заново, иначе перебирать пароли станет некуда.
+    // будет открыть заново, иначе перебирать пароли станет некуда. Уже известный путь
+    // (например, найденный при старте программы) не затирается.
     rememberPasswordDialog();
+    if (!rememberedDocumentPath().empty()) {
+        printlnUtf8("  документ для переоткрытия: " + rememberedDocumentPath());
+    }
 
     if (!findPasswordDialog()) {
         return BaseResult::NoDialog;
@@ -111,6 +115,11 @@ BaseResult tryBrootWithBase(const std::vector<std::string> &dictionary,
 
                 const TryResult result = tryPassword(candidate);
                 logAttempt(attempts, candidate, result);
+                if (attempts <= 3 && !lastErrorText().empty()) {
+                    // Первые попытки печатаем с ответом Word даже без --verbose:
+                    // по нему видно, доходит ли ввод до диалога.
+                    printlnUtf8("  ответ Word: " + lastErrorText());
+                }
                 if (result == TryResult::Accepted) {
                     foundPassword = candidate;
                     return BaseResult::Found;
