@@ -20,9 +20,12 @@ enum class RandResult {
 };
 
 // Перебирает случайные строки длиной 1..maxLength из alphabet, не повторяя их.
+// Останавливается по числу попыток ИЛИ по времени (maxSeconds): через окно Word
+// одна попытка занимает секунды, и по числу попыток этап шёл бы часами.
 RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
                              int maxLength,
                              int maxAttempts,
+                             int maxSeconds,
                              std::string &foundPassword);
 
 } // namespace bf::doc

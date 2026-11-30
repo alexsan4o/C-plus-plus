@@ -6,6 +6,8 @@
 
 #include "brootWithRandPass.h"
 
+#include <chrono>
+#include <cstdio>
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -18,6 +20,7 @@ namespace bf::doc {
 RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
                              int maxLength,
                              int maxAttempts,
+                             int maxSeconds,
                              std::string &foundPassword)
 {
     foundPassword.clear();
@@ -33,6 +36,11 @@ RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
     }
 
     int reopenAttempts = 0;
+    // Ограничение по ВРЕМЕНИ, а не только по числу попыток: через окно Word одна
+    // попытка занимает секунды, и 1000 попыток — это часы. Пользователь должен
+    // получать управление назад через разумное время.
+    const auto startedAt = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::seconds(maxSeconds);
 
     static std::mt19937 gen(std::random_device{}());
     std::unordered_set<std::string> usedPasswords;
@@ -41,6 +49,12 @@ RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
     std::uniform_int_distribution<std::size_t> charDist(0, alphabet.size() - 1);
 
     for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        if (std::chrono::steady_clock::now() - startedAt > limit) {
+            printlnUtf8("  истекло время на этот этап (" + std::to_string(maxSeconds) +
+                        " с), попыток сделано: " + std::to_string(attempt));
+            return RandResult::Exhausted;
+        }
+
         const int length = lengthDist(gen);
         std::string password;
         password.reserve(static_cast<std::size_t>(length));
@@ -55,6 +69,11 @@ RandResult brootWithUniqPswd(const std::vector<char> &alphabet,
 
         const TryResult result = tryPassword(password);
         logAttempt(static_cast<std::size_t>(attempt) + 1, password, result);
+        if ((attempt + 1) % 10 == 0) {
+            printUtf8("\r  проверено: " + std::to_string(attempt + 1) + " из " +
+                      std::to_string(maxAttempts));
+            std::fflush(stdout);
+        }
         if (result == TryResult::Accepted) {
             foundPassword = password;
             return RandResult::Found;

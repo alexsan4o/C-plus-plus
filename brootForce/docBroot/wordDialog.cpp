@@ -49,10 +49,20 @@ namespace bf::doc {
 namespace {
 
 // Сколько ждать реакции Word на введённый пароль.
+// Сколько ждать реакции Word на введённый пароль. Реакция (сообщение об ошибке или
+// закрытие диалога) приходит за 100-300 мс; ждать все 3 секунды на каждую попытку
+// бессмысленно — на 1000 попыток это почти час простоя.
 constexpr auto kWaitAfterSubmit = std::chrono::milliseconds(3000);
+// Минимальная пауза перед проверкой: даём Word время начать обработку ввода.
+constexpr auto kMinWaitBeforeCheck = std::chrono::milliseconds(100);
+// После появления сообщения об ошибке ждём, пока оно закроется: остаток времени
+// от kWaitAfterSubmit — но не дольше этого предела.
+constexpr auto kMaxWaitForBoxClose = std::chrono::milliseconds(1500);
 // Сколько ждать сообщение об ошибке ПОСЛЕ того, как диалог закрылся: на VM Word
 // показывает его с задержкой (раньше программа успевала решить, что ошибки нет).
-constexpr auto kWaitErrorAfterClose = std::chrono::milliseconds(6000);
+// Сколько ждать сообщение, если диалог закрылся САМ (на VM Word так делает после
+// первого пароля). Обычно сообщение появляется за 100-300 мс.
+constexpr auto kWaitErrorAfterClose = std::chrono::milliseconds(2000);
 // Период опроса состояния окон.
 constexpr auto kPollInterval = std::chrono::milliseconds(50);
 // Сколько дать Word на появление окна ошибки после закрытия диалога.
@@ -487,6 +497,24 @@ bool closeErrorBoxAndWait(HWND hErrorBox, int timeoutMs = 2000) {
 }
 
 // Текст сообщения Word (для журнала и определения причины).
+// Ждёт, пока окно-сообщение действительно закроется: иначе следующий пароль уходит
+// в заблокированный диалог и Word его игнорирует. Ждём недолго — обычно окно
+// исчезает за 50-150 мс.
+void waitErrorBoxGone() {
+    const auto deadline =
+        std::chrono::steady_clock::now() + kMaxWaitForBoxClose;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (findErrorBox() == nullptr) {
+            return;
+        }
+        HWND hError = findErrorBox();
+        if (hError) {
+            closeErrorBox(hError);
+        }
+        std::this_thread::sleep_for(kPollInterval);
+    }
+}
+
 // Текст сообщения Word. В Word 2003 текст лежит не в Static, а в RichEdit/Edit-поле,
 // поэтому читаем ВСЕ дочерние окна подряд, а не только Static: иначе остаётся один
 // заголовок («Microsoft Office Word»), из которого путь к документу не достать.
@@ -1219,93 +1247,53 @@ TryResult tryPassword(const std::string &password) {
     submitPassword(hDialog, password);
 
     const auto submitDeadline = std::chrono::steady_clock::now() + kWaitAfterSubmit;
-    bool dialogWasClosed = false;
+
+    // Небольшая пауза: Word должен успеть начать обработку ввода.
+    std::this_thread::sleep_for(kMinWaitBeforeCheck);
 
     while (std::chrono::steady_clock::now() < submitDeadline) {
-        std::this_thread::sleep_for(kPollInterval);
-
-        // 1. Сообщение Word — ответ «пароль неверный».
+        // 1. Сообщение Word — ответ «пароль неверный». ВАЖНО: здесь не ждём «до упора»,
+        // а закрываем окно и идём к следующему паролю. Раньше на каждую попытку
+        // уходило до 9 секунд (3 с ожидания + 6 с ожидания после закрытия), и перебор
+        // из 1000 паролей висел часами.
         if (const HWND hError = findErrorBox(IsWindow(hDialog) ? hDialog : nullptr)) {
             noteErrorBox(hError);
+            waitErrorBoxGone();
             return TryResult::Wrong;
         }
 
         if (IsWindow(hDialog)) {
+            std::this_thread::sleep_for(kPollInterval);
             continue; // диалог ещё на экране — ждём дальше
         }
-        dialogWasClosed = true;
 
         // 2. Диалог закрылся. Успех — ТОЛЬКО если Word открыл документ.
         if (documentAppeared(before, wordWindows(), g_documentPath)) {
             return TryResult::Accepted;
         }
-        break;
-    }
 
-    if (!dialogWasClosed) {
-        // Диалог не закрылся: ввод не дошёл до Word. Это не успех.
-        return TryResult::Timeout;
-    }
-
-    // 3. Диалог закрылся, документ не открылся. НЕ выходим сразу: на VM Word
-    // показывает сообщение об ошибке С ЗАДЕРЖКОЙ — уже после того, как диалог
-    // исчез (ровно из-за этого сообщение оставалось на экране, а программа
-    // сообщала «окно ввода пароля не найдено»). Ждём сообщение или повторный
-    // запрос пароля.
-    const auto closeDeadline = std::chrono::steady_clock::now() + kWaitErrorAfterClose;
-    while (std::chrono::steady_clock::now() < closeDeadline) {
-        std::this_thread::sleep_for(kPollInterval);
-
-        if (const HWND hError = findErrorBox()) {
-            noteErrorBox(hError);
-            return TryResult::Wrong;
+        // 3. Диалог закрылся, документ не открылся. Не выходим сразу: Word может
+        // показать сообщение с задержкой. Но ждём недолго.
+        const auto closeDeadline = std::chrono::steady_clock::now() + kWaitErrorAfterClose;
+        while (std::chrono::steady_clock::now() < closeDeadline) {
+            if (const HWND hError = findErrorBox()) {
+                noteErrorBox(hError);
+                waitErrorBoxGone();
+                return TryResult::Wrong;
+            }
+            if (findPasswordDialog()) {
+                return TryResult::Wrong; // Word снова просит пароль
+            }
+            std::this_thread::sleep_for(kPollInterval);
         }
 
-        if (HWND again = findPasswordDialog()) {
-            // Word снова просит пароль — попытка не подошла, можно продолжать сразу.
-            (void)again;
-            return TryResult::Wrong;
-        }
+        // Сообщения не было, документ не открылся. Это НЕ успех: вызывающий
+        // переоткроет документ и продолжит перебор с этого же пароля.
+        return TryResult::DialogClosed;
     }
 
-    // Сообщения так и не было, документ не открылся. Это НЕ успех: вызывающий
-    // переоткроет документ и продолжит перебор с этого же пароля.
-    return TryResult::DialogClosed;
-}
-
-std::string lastErrorText() {
-    return fromUtf16(g_lastErrorText);
-}
-
-// Диагностика: перечисляет все диалоги Word, которые видит программа. Нужна, когда
-// ответ Word не опознаётся: по этому списку видно реальные класс и заголовок окна.
-struct DialogDump {
-    std::string text;
-};
-
-BOOL CALLBACK collectWordDialogDump(HWND hWnd, LPARAM param) {
-    auto *state = reinterpret_cast<DialogDump *>(param);
-
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hWnd, &pid);
-    if (pid == 0 || !isWordProcess(pid)) {
-        return TRUE;
-    }
-
-    const DialogContent content = inspectDialog(hWnd);
-
-    state->text += "    класс=" + fromUtf16(content.className) + " заголовок=\"" +
-                   fromUtf16(content.title) + "\" кнопок=" +
-                   std::to_string(content.buttons) + " поле=" +
-                   (content.hasEdit ? "да" : "нет") + " видно=" +
-                   (IsWindowVisible(hWnd) ? "да" : "нет") + "\n";
-    return TRUE;
-}
-
-std::string describeWordDialogs() {
-    DialogDump state;
-    EnumWindows(collectWordDialogDump, reinterpret_cast<LPARAM>(&state));
-    return state.text;
+    // Диалог не закрылся и сообщения нет: ввод не дошёл до Word.
+    return TryResult::Timeout;
 }
 
 bool runWindowSelfTest(std::ostream &out) {
@@ -1434,6 +1422,40 @@ const char *describe(TryResult result) {
         return "окно ввода пароля закрылось после ввода";
     }
     return "неизвестный результат";
+}
+
+std::string lastErrorText() {
+    return fromUtf16(g_lastErrorText);
+}
+
+// Диагностика: перечисляет диалоги Word, которые видит программа.
+struct DialogDump {
+    std::string text;
+};
+
+BOOL CALLBACK collectWordDialogDump(HWND hWnd, LPARAM param) {
+    auto *state = reinterpret_cast<DialogDump *>(param);
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hWnd, &pid);
+    if (pid == 0 || !isWordProcess(pid)) {
+        return TRUE;
+    }
+
+    const DialogContent content = inspectDialog(hWnd);
+
+    state->text += "    класс=" + fromUtf16(content.className) + " заголовок=\"" +
+                   fromUtf16(content.title) + "\" кнопок=" +
+                   std::to_string(content.buttons) + " поле=" +
+                   (content.hasEdit ? "да" : "нет") + " видно=" +
+                   (IsWindowVisible(hWnd) ? "да" : "нет") + "\n";
+    return TRUE;
+}
+
+std::string describeWordDialogs() {
+    DialogDump state;
+    EnumWindows(collectWordDialogDump, reinterpret_cast<LPARAM>(&state));
+    return state.text;
 }
 
 } // namespace bf::doc

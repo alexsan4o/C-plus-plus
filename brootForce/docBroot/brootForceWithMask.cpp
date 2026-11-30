@@ -7,6 +7,7 @@
 #include "brootForceWithMask.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <random>
 #include <stdexcept>
@@ -29,6 +30,7 @@ std::string formatBase(std::string base) {
 }
 
 MaskResult generateMaskedPassword(const std::string &rawSurname,
+                                  int maxSeconds,
                                   std::string &foundPassword)
 {
     foundPassword.clear();
@@ -54,7 +56,16 @@ MaskResult generateMaskedPassword(const std::string &rawSurname,
     // Ровно 10 000 уникальных комбинаций; берём с запасом на повторы.
     constexpr int kMaxAttempts = 50000;
 
+    const auto startedAt = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::seconds(maxSeconds);
+
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        if (std::chrono::steady_clock::now() - startedAt > limit) {
+            printlnUtf8("  истекло время на эту фамилию (" + std::to_string(maxSeconds) +
+                        " с), попыток сделано: " + std::to_string(attempt));
+            return MaskResult::Exhausted;
+        }
+
         char digits[5] = {};
         std::snprintf(digits, sizeof(digits), "%04d", numDist(gen));
 
@@ -65,6 +76,10 @@ MaskResult generateMaskedPassword(const std::string &rawSurname,
 
         const TryResult result = tryPassword(password);
         logAttempt(static_cast<std::size_t>(attempt) + 1, password, result);
+        if ((attempt + 1) % 10 == 0) {
+            printUtf8("\r  проверено: " + std::to_string(attempt + 1));
+            std::fflush(stdout);
+        }
         if (result == TryResult::Accepted) {
             foundPassword = password;
             return MaskResult::Found;

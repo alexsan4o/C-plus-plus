@@ -53,10 +53,20 @@ bool verifyPassword(const DocEncryption &info, const std::string &password);
 // Подбирает пароль по словарю (каждое слово как есть) и, если нужно,
 // перебором по маске «маленькие латинские буквы + цифры» заданной длины.
 struct BruteOptions {
-    bool bruteForce = false;
+    bool bruteForce = false;          // перебор по алфавиту
+    bool mask = false;                // маска «Фамилия + 4 цифры»
+    std::vector<std::string> surnames; // фамилии для маски
+    bool permutations = true;          // переставлять буквы в словах словаря
     int minLength = 4;
     int maxLength = 6;
     std::uint64_t maxAttempts = 2000000;
+};
+
+// Один метод подбора — этап общего прогона. Порядок этапов задаёт вызывающий код.
+enum class Method {
+    Dictionary,      // словарь + все перестановки слова
+    Mask,            // «Фамилия + 4 цифры»
+    Default          // перебор по алфавиту a-z0-9 заданной длины
 };
 
 struct BruteResult {
